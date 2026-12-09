@@ -2083,13 +2083,14 @@ b2Capacity GetParticleDamCapacity( void )
 	return c;
 }
 
-// A dam break of more than 50k particles in a closed box, with a few floating bodies.
-void CreateParticleDam( b2WorldId worldId )
+// A dam break in a closed box, with a few floating bodies. The scale multiplies the box and the water
+// block, so the particle count grows with its square.
+static void CreateParticleDamScaled( b2WorldId worldId, float scale )
 {
 	b2World_EnableSleeping( worldId, false );
 
-	float halfWidth = 12.0f;
-	float height = 14.0f;
+	float halfWidth = 12.0f * scale;
+	float height = 14.0f * scale;
 	float t = 0.5f;
 
 	{
@@ -2115,8 +2116,8 @@ void CreateParticleDam( b2WorldId worldId )
 	b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
 
 	// 12 x 9 meters at the default stride of 0.045 is about 53k particles
-	float blockHalfWidth = BENCHMARK_DEBUG ? 1.0f : 6.0f;
-	float blockHalfHeight = BENCHMARK_DEBUG ? 1.0f : 4.5f;
+	float blockHalfWidth = BENCHMARK_DEBUG ? 1.0f : 6.0f * scale;
+	float blockHalfHeight = BENCHMARK_DEBUG ? 1.0f : 4.5f * scale;
 	b2Polygon block = b2MakeBox( blockHalfWidth, blockHalfHeight );
 	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
 	groupDef.shape = b2MakeProxy( block.vertices, block.count, 0.0f );
@@ -2148,4 +2149,16 @@ void CreateParticleDam( b2WorldId worldId )
 			b2CreateCapsuleShape( bodyId, &shapeDef, &capsule );
 		}
 	}
+}
+
+// A dam break of more than 50k particles
+void CreateParticleDam( b2WorldId worldId )
+{
+	CreateParticleDamScaled( worldId, 1.0f );
+}
+
+// A dam break of more than 200k particles
+void CreateParticleDamLarge( b2WorldId worldId )
+{
+	CreateParticleDamScaled( worldId, 2.0f );
 }
