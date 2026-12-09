@@ -1,0 +1,298 @@
+# Particles (LiquidFun for Box2D v3) — design
+
+This branch re-introduces LiquidFun's particle simulation (fluids, soft bodies, powders) on top of
+Box2D v3. It is a re-imagining rather than a port: the numerical model of each LiquidFun pass is kept,
+but data layout, threading, SIMD and API follow v3 idioms.
+
+Reference implementation (C++, Box2D 2.4 era): `/Users/birch/git/box2d-wasm/box2d`, branch
+`liquidfun-rebase`, files `src/particle/*` and `include/box2d/b2_particle*.h`, `b2_voronoi_diagram.h`.
+When this document says "as LF", copy the maths of the named LF function exactly.
+
+## 1. Principles
+
+1. **Rebase-friendly fork.** Upstream moves fast. Everything lives in new files; touch points in
+   upstream files are small, additive and listed in §9. Never reformat upstream code.
+2. **v3 idioms.** C17, no callbacks during the step, opaque generational ids, `b2Default*Def()` +
+   `internalValue` cookie, `b2Array`, world lock checks, SPDX headers, `.clang-format`, naming
+   `b2CreateX` / `b2DestroyX` / `b2X_Verb` (this also lets the box2cpp generator pick the API up).
+3. **Deterministic across worker counts.** Like v3 rigid bodies: the same inputs give bit-identical
+   results for any `workerCount`. Work partitioning therefore depends only on particle layout
+   (strips, §4), never on worker count, and all floating-point reductions run in a fixed order.
+4. **Data-oriented.** Particles are physically re-sorted in grid order every iteration, so
+   neighbours are adjacent in memory. This one decision is what makes SIMD contact finding
+   gather-free, makes threading conflict-free via strip colouring, and replaces LF's proxy buffer.
+5. **Single precision particles, large-world aware.** Particle state is `float`, relative to a
+   per-system `b2Pos origin`. Bodies are brought into the system frame with
+   `b2ToRelativeTransform( bodyTransform, system->origin )`.
+
+## 2. Public API (`include/box2d/particle.h`, included from `box2d.h`)
+
+Ids (same layout as `b2ShapeId`): `b2ParticleSystemId`, `b2ParticleGroupId`, plus
+`b2_nullParticleSystemId` etc, `B2_IS_NULL` compatible. Systems and groups live in world-level
+arrays with id pools (`world->particleSystems`, `world->particleGroups`); a group stores its system index.
+
+Flags keep LF names and values: `b2ParticleFlag` (`b2_waterParticle = 0`, `b2_zombieParticle`,
+`b2_wallParticle`, `b2_springParticle`, `b2_elasticParticle`, `b2_viscousParticle`,
+`b2_powderParticle`, `b2_tensileParticle`, `b2_colorMixingParticle`, `b2_barrierParticle`,
+`b2_staticPressureParticle`, `b2_reactiveParticle`, `b2_repulsiveParticle`, …) and
+`b2ParticleGroupFlag` (`b2_solidParticleGroup`, `b2_rigidParticleGroup`,
+`b2_particleGroupCanBeEmpty`). LF's listener/filter flags are dropped (see §8).
+
+```c
+typedef struct b2ParticleColor { uint8_t r, g, b, a; } b2ParticleColor;
+
+typedef struct b2ParticleSystemDef {
+    b2Pos origin;              // particle coordinates are relative to this
+    float radius;              // LF defaults for all tuning values below
+    float density, gravityScale;
+    float pressureStrength, dampingStrength, elasticStrength, springStrength, viscousStrength;
+    float surfaceTensionPressureStrength, surfaceTensionNormalStrength;
+    float repulsiveStrength, powderStrength, ejectionStrength;
+    float staticPressureStrength, staticPressureRelaxation; int staticPressureIterations;
+    float colorMixingStrength;
+    float lifetimeGranularity; bool destroyByAge; int maxCount;
+    bool strictContactCheck;
+    int iterationCount;        // NEW: particle iterations per world step (LF's particleIterations), default 1
+    b2Filter filter;           // NEW: filters particle-vs-shape interaction, default b2DefaultFilter()
+    void* userData;
+    int internalValue;
+} b2ParticleSystemDef;
+
+typedef struct b2ParticleDef { uint32_t flags; b2Vec2 position, velocity; b2ParticleColor color;
+    float lifetime; void* userData; b2ParticleGroupId groupId; } b2ParticleDef;
+
+typedef struct b2ParticleGroupDef {
+    uint32_t flags, groupFlags;
+    b2Vec2 position; b2Rot rotation; b2Vec2 linearVelocity; float angularVelocity;
+    b2ParticleColor color; float strength;
+    b2ShapeProxy shape;                 // convex region to fill (count == 0: none). Circle = 1 point + radius, etc.
+    float stride;                       // 0 = LF default (0.75 * diameter)
+    const b2Vec2* positions; int positionCount;  // explicit particles, optional
+    float lifetime; void* userData;
+    b2ParticleGroupId groupId;          // join into an existing group, optional
+    int internalValue;
+} b2ParticleGroupDef;
+
+typedef struct b2ParticleContact { int indexA, indexB; uint32_t flags; float weight; b2Vec2 normal; } b2ParticleContact;
+typedef struct b2ParticleBodyContact { int particleIndex; b2ShapeId shapeId; float weight; b2Vec2 normal; float mass; } b2ParticleBodyContact;
+```
+
+Functions (non-exhaustive; mirror LF's `b2ParticleSystem` / `b2ParticleGroup` surface):
+
+- `b2DefaultParticleSystemDef`, `b2CreateParticleSystem( worldId, &def )`, `b2DestroyParticleSystem`,
+  `b2ParticleSystem_IsValid`, getters/setters for every def tuning field, `Get/SetPaused`.
+- `b2ParticleSystem_CreateParticle( systemId, &def ) -> int` (current index),
+  `_DestroyParticle( systemId, index )` (sets zombie flag, removed in the next step),
+  `_DestroyParticlesInShape( systemId, const b2ShapeProxy*, b2Transform )`,
+  `_GetParticleCount`, `_SetParticleFlags/GetParticleFlags`, `_ApplyForce`, `_ApplyLinearImpulse`
+  (single particle and index range), lifetime get/set.
+- Buffers: `b2Vec2* _GetPositions`, `_GetVelocities`, `b2ParticleColor* _GetColors`,
+  `const uint32_t* _GetFlags`, `const float* _GetWeights`, `void** _GetUserData`,
+  `const int* _GetGroupIndices`, and `_GetContacts` / `_GetBodyContacts` + counts.
+  **Buffer pointers and particle indices are invalidated by `b2World_Step` and by particle
+  creation/destruction** (particles are re-sorted). This is the main behavioural difference from LF.
+- Stable references (replaces LF `b2ParticleHandle`): `b2ParticleSystem_GetParticleHandle( systemId, index ) -> int`
+  (lazily allocates a slot), `_GetParticleIndex( systemId, handle ) -> int` (`B2_NULL_INDEX` once the
+  particle is destroyed), `_ReleaseParticleHandle`. Per-particle `userData` is also carried through sorts.
+- Queries: `b2ParticleSystem_OverlapAABB( systemId, aabb, fcn, ctx )`,
+  `_OverlapShape( proxy, xf, … )`, `_CastRay( origin, translation, fcn, ctx )`, `_ComputeAABB`.
+- Groups: `b2CreateParticleGroup( systemId, &def )`, `b2DestroyParticleGroup` (destroys its particles),
+  `b2ParticleGroup_IsValid`, `_GetParticleCount`, `_GetMass`, `_GetInertia`, `_GetCenter`,
+  `_GetLinearVelocity`, `_GetAngularVelocity`, `_GetTransform`, `_ApplyForce`, `_ApplyLinearImpulse`,
+  `_Get/SetFlags`, `_Get/SetUserData`, `b2JoinParticleGroups( a, b )`, `b2SplitParticleGroup( g )`.
+- Debug draw: new optional `DrawParticlesFcn( const b2Vec2* centers, b2Pos origin, float radius,
+  const b2ParticleColor* colors, int count, void* context )` + `bool drawParticles` on `b2DebugDraw`
+  (falls back to `DrawPointFcn` per particle when NULL).
+
+All mutating functions assert/early-out on `world->locked` like the rest of v3. Recording/replay and
+snapshots do not cover particles yet (documented limitation).
+
+## 3. Data layout (`src/particle_system.h`)
+
+Per system, structure-of-arrays, all sized to a shared `capacity`:
+
+| persistent (permuted by the sort)                         | transient (rebuilt each iteration)        |
+|-----------------------------------------------------------|-------------------------------------------|
+| `positions`, `velocities`, `forces` (`b2Vec2`)            | `keys` (`uint32_t` grid key)              |
+| `flags` (`uint32_t`), `colors`, `userData`, `groupIndices`| `weights`, `accumulation`, `accumulation2`|
+| lazily allocated: `staticPressures`, `depths`,            | `bodyImpulses` scratch                    |
+| `expirationTimes`, `handleSlots`                          |                                           |
+
+Persistent buffers are double-buffered (front/back); the sort gathers front→back with the
+permutation and swaps. Pairs (`b2ParticlePair`) and triads (`b2ParticleTriad`) are persistent
+`b2Array`s holding particle indices; they and the handle table are remapped after every permutation
+and after zombie compaction. Groups are **not** contiguous index ranges (unlike LF): membership is
+`groupIndices[i]`; group aggregates (mass, centre, velocity, inertia) are computed by one ordered
+pass over all particles. Anything in LF that iterates `group->m_firstIndex..m_lastIndex` becomes a
+scan filtered on `groupIndices`.
+
+Step-temporary memory comes from the world arena on the main thread only. Per-strip output arrays
+(contacts, body contacts, candidate shapes) are heap `b2Array`s owned by the system and reused
+across steps, because arena allocators are not thread-safe.
+
+## 4. Spatial sort and strips (`src/particle_sort.c`)
+
+Each iteration, after zombie removal:
+
+1. Compute the particle AABB. Cell size = particle diameter. Choose the **major axis** = the axis
+   with more cells. `key = major << minorBits | (minor + 1)` where `minorBits` is just large enough
+   for `minorCells + 2` and major is clamped to the remaining bits (clamping is monotone, so it only
+   adds candidates, never loses contacts). Choosing the longer axis as major maximises the number
+   of rows, which maximises parallelism and shortens rows.
+2. If keys are already non-decreasing, skip the sort. Otherwise stable LSD radix sort of
+   (key, index), skipping constant digits; gather persistent buffers through the permutation
+   (parallel over index ranges); remap pairs, triads and handles.
+3. Build the **row table** (start index of each non-empty major coordinate) and the **strips**:
+   consecutive whole rows grouped until a strip holds at least `B2_PARTICLE_STRIP_TARGET`
+   particles (tunable constant, start with 1024). A strip never splits a row.
+
+Invariant: a contact (a, b) with a < b has b in the same row as a or in the next row. Hence a
+contact owned by strip *s* (the strip of a) touches only particles of strips *s* and *s + 1*.
+**Even strips can be processed concurrently, then odd strips**, with scatter writes to both
+particles and no locks. Order of evaluation is fixed by the layout ⇒ deterministic.
+
+## 5. Step integration (`src/particle_step.c`)
+
+A new phase `b2_stepParticles` runs first in the step state machine (`b2AdvanceStep` in
+`physics_world.c`): `b2_stepBegin → b2_stepParticles → (existing) b2_stepCrossPairs …`. This
+matches LF ordering (particles are solved before rigid bodies; impulses they apply to bodies are
+integrated by the rigid solve of the same step). The broad-phase trees are quiescent here (the
+deferred tree rebuild is launched later), so parallel read-only tree queries are safe. New task type
+`b2_taskParticles`, new `b2Profile.particles`.
+
+The particle step is a hand-rolled coroutine driven by a **stage table**, because the pull-model
+task API returns one batch at a time:
+
+```c
+typedef enum { b2_particleStageSerial, b2_particleStagePerStrip, b2_particleStageColored } b2ParticleStageKind;
+typedef void b2ParticleStageFcn( b2ParticleSystem* system, b2ParticleStepContext* context,
+                                 int stripStart, int stripEnd, int workerIndex );
+typedef struct { const char* name; b2ParticleStageKind kind; b2ParticleStageFcn* fcn;
+                 uint32_t particleFlags, groupFlags; /* run only if any present; 0 = always */ } b2ParticleStage;
+```
+
+`bool b2AdvanceParticles( world, stepContext )` keeps a cursor (system, iteration, stage, colour).
+Serial stages run inline. `PerStrip` stages stage one `b2StageParallelFor` over all strips
+(`minRange = 1`). `Colored` stages stage one parallel-for over even strips, and on the next call
+one over odd strips. It returns true when it staged a batch, false when all systems are done.
+Adding a solver pass = writing one function + one table row.
+
+Per-iteration stage order (LF `b2ParticleSystem::Solve` order, `dt = stepDt / iterationCount`):
+
+| stage | kind | notes |
+|---|---|---|
+| lifetimes, zombie removal + compaction | serial | as LF `SolveLifetimes`, `SolveZombie`; removes empty groups, remaps pairs/triads/handles |
+| sort + rows + strips | serial (gather parallel later) | §4 |
+| find contacts | per-strip, then serial concat | §6 |
+| find body contacts | per-strip, then serial concat + wake bodies | §7 |
+| compute weights | colored (+ body contacts per-strip) | |
+| depth (`needsUpdateDepth` groups) | serial | as LF `ComputeDepth` |
+| reactive pairs/triads | serial | as LF |
+| force | per-strip | `v += dt * invMass * f` |
+| viscous, repulsive, powder, tensile (2 passes), solid, colour mixing | colored | as LF |
+| gravity | per-strip | world gravity × `gravityScale` |
+| static pressure | colored × `staticPressureIterations` | as LF |
+| pressure | per-strip (accumulate limits) + colored (apply) + body contacts per-strip | as LF |
+| damping, extra damping | colored + body contacts per-strip | Gauss-Seidel inside strip order |
+| elastic, spring | serial | pairs/triads have no spatial locality |
+| limit velocity | per-strip | |
+| rigid damping, barrier | serial | |
+| collision | per-strip | §7 |
+| rigid | serial aggregate + per-strip apply | |
+| wall | per-strip | |
+| integrate positions | per-strip | `p += dt * v` |
+
+After the last iteration: clear `forces`. "per-strip" stages write only to their own strip's particles.
+
+## 6. Particle contacts and SIMD (`src/particle_contact.c`)
+
+For each particle a in a strip, candidates are two **contiguous runs** in the sorted arrays:
+the rest of a's cell and the next cell in the same row; and cells minor−1..minor+1 of the next row
+(found with a cursor that advances monotonically along the next row, as LF). A single kernel tests
+a against a run:
+
+```c
+int b2ParticleContactRun( const b2Vec2* positions, const uint32_t* flags, int a, int runStart, int runEnd,
+                          float diameter, b2ParticleContact* out );
+```
+
+The wide version loads W consecutive `b2Vec2`s (de-interleaving x/y), computes `d² < diameter²` as a
+mask, and for hit lanes `weight = 1 − d / diameter`, `normal = d⃗ / d` (zero when coincident). No
+gathers. This replaces LF's `b2_particle_assembly.neon.s` (`CalculateTags_Simd`,
+`FindContactsFromChecks_Simd`), which had to gather candidate pairs first. Implement with a small
+private `particle_simd.h` giving SSE2 (also covers WASM SIMD via Emscripten's `-msse2`), NEON and
+scalar paths selected by the existing `B2_SIMD_*` macros in `core.h`; AVX2 optional. Scalar and SIMD
+paths must produce identical contacts in identical order (compute weight/normal with the same
+scalar formula on hit lanes if needed). Key computation (§4.1) should be written so it vectorises.
+
+Each strip appends to its own contact array; a serial pass prefix-sums strip counts and copies into
+one contiguous `contacts` array, recording `[contactStart, contactEnd)` per strip. `strictContactCheck`
+and LF's contact filters/listeners: see §8.
+
+## 7. Coupling with rigid bodies
+
+**Body contacts** (LF `UpdateBodyContacts`): per strip, query the three broad-phase trees with the
+strip's particle AABB (inflated by the diameter, in world coordinates; mirror what
+`b2World_OverlapAABB` does for `b2Pos`), using `system->filter` against shape filters and skipping
+sensor shapes. For each candidate shape and each strip particle inside the shape's AABB, compute
+distance and normal with a new internal `b2ParticleShapeDistance( shape, transform, point )`
+(circle, capsule, segment, chain segment, polygon incl. radius — port LF's per-shape
+`ComputeDistance`). If `d < diameter`: weight `1 − d/diameter`, normal `−n`, effective mass as LF.
+Per-strip arrays, serial concat (sorted by particle index), per-strip `[start, end)` ranges.
+
+**Impulses on bodies.** Tasks never write to bodies. A body-contact stage writes an impulse per body
+contact into a scratch array; a serial follow-up applies them in contact order to
+`b2BodyState.linearVelocity / angularVelocity` (same maths as `b2Body_ApplyLinearImpulse`). Stages
+read body velocities as they were at the start of the stage. Bodies touched by particles are woken
+in the serial section after body-contact generation (LF semantics: `wake = true`); structural
+changes to solver sets happen only there, so body sim/state pointers are stable during tasks.
+Static/sleeping bodies have zero velocity and infinite mass for the purposes of a stage.
+
+**Collision** (LF `SolveCollision`): per strip, query shapes overlapping the swept strip AABB. For
+each particle, ray-cast in the body's frame using the *relative* displacement
+`dt * ( v_particle − v_body(p) )` with `b2RayCastShape`. On hit at fraction f with normal n the
+particle's end position is the hit point carried along with the body plus `B2_LINEAR_SLOP * n`;
+set `v = ( end − p ) / dt` and record impulse `mass * ( v_old − v_new )` on the body (deferred as
+above). This replaces LF's `m_xf0` previous-transform trick, which v3 has no equivalent state for.
+If tests show tunnelling with fast kinematic bodies, revisit.
+
+## 8. Deliberate deviations from LiquidFun
+
+- Particle indices are unstable across steps (§2); handles or userData give identity.
+- Groups are index sets, not ranges; `GetBufferIndex`/`ContainsParticle` style APIs are gone.
+- No callbacks during the step. LF's `b2ContactListener` particle begin/end events,
+  `b2ContactFilter` particle hooks, `b2DestructionListener` and `b2QueryCallback::ShouldQueryParticleSystem`
+  are not ported. Users read the contact arrays after the step. (Future: v3-style event arrays.)
+- A system-wide `b2Filter` is added for shape interaction; sensors ignore particles for now.
+- User-supplied buffers (`SetPositionBuffer` etc.), `b2StackQueue`, `b2SlabAllocator`,
+  `b2GrowableBuffer`, stuck-particle detection and `b2Stat` are dropped in favour of `b2Array`.
+- Iterations are a system property, not a `b2World_Step` argument.
+- Collision uses relative velocity instead of the previous body transform (§7).
+
+## 9. Touch points in upstream files (keep minimal)
+
+`include/box2d/box2d.h` (include particle.h), `types.h` (`b2_taskParticles`, `b2Profile.particles`,
+`b2DebugDraw` members, `b2Counters` particle counts), `src/physics_world.h/.c` (arrays, id pools,
+creation/destruction, `b2_stepParticles` in `b2AdvanceStep` and the `b2World_Step` driver switch,
+`b2World_Draw`), `src/solver.h` (phase enum, a `b2ParticleStepContext` pointer/cursor in
+`b2StepContext`), `src/CMakeLists.txt`, plus `test/`, `benchmark/`, `samples/` additions.
+
+## 10. Milestones
+
+- **M1 — architecture end to end.** API skeleton, buffers, create/destroy, zombie compaction,
+  sort/rows/strips, contacts (scalar kernel), body contacts, stage-table driver with real task
+  batches, stages: weights, force, gravity, pressure, damping, limit velocity, collision, wall,
+  integrate. Simple groups (create from proxy/points, destroy, aggregates) without pairs/triads.
+  Debug draw. Tests: lifecycle; particles in a closed box stay inside, finite, and settle;
+  a dynamic box is pushed/floated by particles; **bitwise determinism for workerCount 1 vs 4**;
+  no tunnelling through thin static walls. Benchmark scene (dam break, ≥ 50k particles).
+- **M2 — full LF feature set.** viscous, repulsive, powder, tensile, static pressure, colour
+  mixing, barrier, reactive, spring/elastic with pairs/triads (+ Voronoi port), solid/rigid groups,
+  depth, lifetimes/destroy-by-age, join/split, handles, queries, ray cast, `DestroyParticlesInShape`.
+  A sample per feature in `samples/sample_particles.cpp`; tests per feature.
+- **M3 — performance.** SIMD contact kernel + key computation, parallel gather, tuning of
+  `B2_PARTICLE_STRIP_TARGET`, fuse adjacent stages to cut batch count (or adopt the solver's
+  persistent-worker stage loop from `solver.c` if batch dispatch overhead shows up in profiles).
+  Report ms/step for 1/2/4/8 workers, SIMD on/off, native and WASM.
+- **M4 — box2d3-wasm bindings.** box2cpp regeneration, embind glue incl. zero-copy typed-array
+  views over particle buffers, d.ts, debug draw, integration test, demo.
