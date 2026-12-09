@@ -561,14 +561,23 @@ static int ParticleTunnelTest( void )
 	return 0;
 }
 
-// Pull model step that runs the tasks of each batch on this thread in reverse order
-static void StepReversePull( b2WorldId worldId, float timeStep, int subStepCount )
+// How the determinism scene is stepped
+typedef enum StepMode
+{
+	StepModeScheduler,
+	StepModeReversePull,
+	StepModeForwardPull,
+} StepMode;
+
+// Pull model step that runs the tasks of each batch on this thread, in reverse or forward order
+static void StepPull( b2WorldId worldId, float timeStep, int subStepCount, bool reverse )
 {
 	b2TaskBatch batch = b2World_BeginStep( worldId, timeStep, subStepCount );
 	while ( batch.count > 0 )
 	{
-		for ( int i = batch.count - 1; i >= 0; --i )
+		for ( int k = 0; k < batch.count; ++k )
 		{
+			int i = reverse ? batch.count - 1 - k : k;
 			batch.tasks[i].fcn( batch.tasks[i].context );
 		}
 
@@ -577,8 +586,7 @@ static void StepReversePull( b2WorldId worldId, float timeStep, int subStepCount
 }
 
 // A dam break with a few dynamic bodies, hashed after the given steps.
-static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationCount, int* stripCount,
-								  bool reversePull )
+static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationCount, int* stripCount, StepMode mode )
 {
 	b2WorldDef worldDef = b2DefaultWorldDef();
 	worldDef.workerCount = workerCount;
@@ -616,9 +624,9 @@ static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationC
 
 	for ( int i = 0; i < stepCount; ++i )
 	{
-		if ( reversePull )
+		if ( mode != StepModeScheduler )
 		{
-			StepReversePull( worldId, 1.0f / 60.0f, 4 );
+			StepPull( worldId, 1.0f / 60.0f, 4, mode == StepModeReversePull );
 		}
 		else
 		{
@@ -652,14 +660,14 @@ static int ParticleDeterminismTest( void )
 	for ( int iterationCount = 1; iterationCount <= 2; ++iterationCount )
 	{
 		int stripCount = 0;
-		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount, false );
+		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount, StepModeScheduler );
 		printf( "  iterations=%d strips=%d hash=0x%08X\n", iterationCount, stripCount, reference );
 		ENSURE( stripCount >= 6 );
 
 		int workerCounts[] = { 2, 4, 8 };
 		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )
 		{
-			uint32_t hash = RunParticleScene( workerCounts[i], stepCount, iterationCount, &stripCount, false );
+			uint32_t hash = RunParticleScene( workerCounts[i], stepCount, iterationCount, &stripCount, StepModeScheduler );
 			if ( hash != reference )
 			{
 				printf( "  iterations=%d workers=%d hash=0x%08X reference=0x%08X\n", iterationCount, workerCounts[i],
@@ -669,14 +677,76 @@ static int ParticleDeterminismTest( void )
 		}
 
 		// Pull model with the tasks of each batch run in reverse order
-		uint32_t hash = RunParticleScene( 4, stepCount, iterationCount, &stripCount, true );
+		uint32_t hash = RunParticleScene( 4, stepCount, iterationCount, &stripCount, StepModeReversePull );
 		if ( hash != reference )
 		{
 			printf( "  iterations=%d reverse pull hash=0x%08X reference=0x%08X\n", iterationCount, hash, reference );
 		}
 		ENSURE( hash == reference );
+
+		// Single threaded pull model with the tasks of each batch run in order
+		hash = RunParticleScene( 8, stepCount, iterationCount, &stripCount, StepModeForwardPull );
+		if ( hash != reference )
+		{
+			printf( "  iterations=%d forward pull hash=0x%08X reference=0x%08X\n", iterationCount, hash, reference );
+		}
+		ENSURE( hash == reference );
 	}
 
+	return 0;
+}
+
+// The particle phase stages one batch of at most workerCount tasks per system and step, whatever the
+// number of iterations and stages, so the step stays within the task budget of hosts like enkiTS (128).
+static int ParticleTaskBudgetTest( void )
+{
+	int workerCount = 8;
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	worldDef.workerCount = workerCount;
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 4.0f, 4.0f );
+
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = 0.03f;
+	systemDef.iterationCount = 8;
+	b2ParticleSystemId systemIds[2];
+	systemIds[0] = b2CreateParticleSystem( worldId, &systemDef );
+	CreateBlock( systemIds[0], (b2Vec2){ -0.5f, 1.9f }, 3.0f, 1.8f );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemIds[0] ) >= workerCount * B2_PARTICLE_PARTICLES_PER_TASK );
+
+	// A small second system runs on a single task
+	systemDef.iterationCount = 3;
+	systemIds[1] = b2CreateParticleSystem( worldId, &systemDef );
+	CreateBlock( systemIds[1], (b2Vec2){ 3.3f, 0.5f }, 0.3f, 0.3f );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemIds[1] ) < B2_PARTICLE_PARTICLES_PER_TASK );
+
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = b2_dynamicBody;
+	bodyDef.position = (b2Pos){ 1.0f, 3.9f };
+	b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	shapeDef.density = 0.5f;
+	b2Polygon box = b2MakeBox( 0.3f, 0.2f );
+	b2CreatePolygonShape( bodyId, &shapeDef, &box );
+
+	b2World* world = b2GetWorldFromId( worldId );
+	int maxEnqueueCount = 0;
+	for ( int i = 0; i < 60; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		// One batch of workerCount tasks for the large system and one task for the small one
+		ENSURE( world->particleStepContext.stepTaskCount == workerCount + 1 );
+
+		b2Counters counters = b2World_GetCounters( worldId );
+		maxEnqueueCount = b2MaxInt( maxEnqueueCount, counters.enqueueCount );
+	}
+
+	// The whole step, rigid bodies included, stays far below the enkiTS budget of 128
+	printf( "  max enqueue count per step %d\n", maxEnqueueCount );
+	ENSURE( maxEnqueueCount < 64 );
+
+	b2DestroyWorld( worldId );
 	return 0;
 }
 
@@ -991,5 +1061,6 @@ int ParticleTest( void )
 	RUN_SUBTEST( ParticleTunnelTest );
 	RUN_SUBTEST( ParticleOriginTest );
 	RUN_SUBTEST( ParticleDeterminismTest );
+	RUN_SUBTEST( ParticleTaskBudgetTest );
 	return 0;
 }

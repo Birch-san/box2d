@@ -13,7 +13,9 @@
 #pragma once
 
 #include "container.h"
+#include "core.h"
 
+#include "box2d/constants.h"
 #include "box2d/particle.h"
 #include "box2d/types.h"
 
@@ -227,7 +229,56 @@ typedef struct b2ParticleStepContext b2ParticleStepContext;
 typedef void b2ParticleStageFcn( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
 								 int workerIndex );
 
-// Cursor of the particle step coroutine, see particle_step.c
+// A parallel loop over [start, end) used by serial stages, see b2ParticleParallelFor
+typedef void b2ParticleRangeFcn( void* context, int start, int end, int workerIndex );
+
+// Strips per claimed block for per strip and colored stages
+#define B2_PARTICLE_STRIPS_PER_BLOCK 1
+
+// A system with fewer particles than this per task uses fewer tasks
+#define B2_PARTICLE_PARTICLES_PER_TASK B2_PARTICLE_STRIP_TARGET
+
+// Parallel loops (b2ParticleParallelFor) per iteration budgeted in the slot array
+#define B2_PARTICLE_RANGE_SLOTS_PER_ITERATION 32
+
+// Upper bound of the blocks of a parallel loop
+#define B2_PARTICLE_MAX_RANGE_BLOCKS 256
+
+typedef enum b2ParticleSlotKind
+{
+	b2_particleSlotStrips,
+	b2_particleSlotColored,
+	b2_particleSlotRange,
+} b2ParticleSlotKind;
+
+// A published unit of parallel work: one per strip stage, one per colour of a colored stage, or one
+// parallel loop. A slot is written once by the orchestrator before it is published and is never
+// reused within a batch, so late workers always read the descriptor they claimed against.
+typedef struct b2ParticleStageSlot
+{
+	b2ParticleStageFcn* stageFcn;
+	b2ParticleRangeFcn* rangeFcn;
+	void* rangeContext;
+	b2ParticleSlotKind kind;
+	int color;
+
+	// Strips, strips of the colour, or loop items
+	int itemCount;
+	int blockSize;
+	int blockCount;
+
+	char padding1[64 - 3 * sizeof( void* ) - 5 * sizeof( int )];
+	b2AtomicInt completionCount;
+	char padding2[64 - sizeof( b2AtomicInt )];
+} b2ParticleStageSlot;
+
+typedef struct b2ParticleWorker
+{
+	b2ParticleStepContext* context;
+	int workerIndex;
+} b2ParticleWorker;
+
+// Cursor of the particle step and shared state of the persistent worker batch, see particle_step.c
 typedef struct b2ParticleStepContext
 {
 	b2World* world;
@@ -241,10 +292,33 @@ typedef struct b2ParticleStepContext
 	float dt;
 	float inv_dt;
 
-	// The staged batch
-	b2ParticleStageFcn* activeFcn;
-	int activeColor;
-	bool activeColored;
+	// Tasks added by the particle phase in this step, for budget checks
+	int stepTaskCount;
+
+	// Tasks of the batch of the current system and the index of the orchestrating task
+	int taskCount;
+	int orchestratorIndex;
+	bool orchestrating;
+	b2ParticleWorker workers[B2_MAX_WORKERS];
+
+	// Published slots of the batch, slot i has sequence i + 1
+	b2ParticleStageSlot* slots;
+	int slotCount;
+	int slotCapacity;
+
+	// Per block claim stamps, the sequence of the slot that claimed the block last
+	b2AtomicInt* blockStamps;
+	int blockStampCapacity;
+
+	char padding1[64];
+
+	// The first task to arrive claims the orchestrator role
+	b2AtomicInt orchestratorClaimed;
+	char padding2[64];
+
+	// Sequence of the latest published slot, 0 before the first and B2_PARTICLE_DONE_SEQUENCE at the end
+	b2AtomicInt stageSequence;
+	char padding3[64];
 } b2ParticleStepContext;
 
 // particle_system.c
@@ -317,6 +391,31 @@ void b2ParticleWallStage( b2ParticleSystem* system, b2ParticleStepContext* conte
 void b2ParticleIntegrateStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
 							   int workerIndex );
 
+// Per stage timings of the particle step for profiling, enabled by defining B2_PARTICLE_PROFILE.
+// Accumulated by the orchestrator over all systems and steps. Not thread safe across worlds.
+#if defined( B2_PARTICLE_PROFILE )
+typedef struct b2ParticleProfile
+{
+	const char* names[64];
+	double ms[64];
+	int count;
+} b2ParticleProfile;
+
+extern b2ParticleProfile b2_particleProfile;
+void b2ParticleProfileAdd( const char* name, uint64_t ticks );
+#define b2ParticleProfileBegin( ticks ) uint64_t ticks = b2GetTicks()
+#define b2ParticleProfileEnd( name, ticks ) b2ParticleProfileAdd( name, ticks )
+#else
+#define b2ParticleProfileBegin( ticks )
+#define b2ParticleProfileEnd( name, ticks )
+#endif
+
 // particle_step.c
 void b2BeginParticles( b2World* world );
 bool b2AdvanceParticles( b2World* world );
+void b2DestroyParticleStepContext( b2ParticleStepContext* context );
+
+// Run fcn over [0, itemCount) in blocks of blockSize items. Called from a serial stage this spreads
+// the blocks over the tasks of the particle batch and returns when all blocks are done. Otherwise, or
+// if the batch has a single task, it runs fcn( context, 0, itemCount, 0 ) on the calling thread.
+void b2ParticleParallelFor( b2World* world, b2ParticleRangeFcn* fcn, void* fcnContext, int itemCount, int blockSize );

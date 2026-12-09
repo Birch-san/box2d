@@ -252,7 +252,9 @@ void b2SortParticles( b2World* world, b2ParticleSystem* system )
 		return;
 	}
 
+	b2ParticleProfileBegin( keyTicks );
 	b2ComputeParticleKeys( system );
+	b2ParticleProfileEnd( "sort: keys", keyTicks );
 
 	// Skip the sort if the keys are already in order
 	const uint32_t* keys = system->keys;
@@ -268,13 +270,19 @@ void b2SortParticles( b2World* world, b2ParticleSystem* system )
 
 	if ( sorted == false )
 	{
+		b2ParticleProfileBegin( radixTicks );
 		int* permutation = b2StackAlloc( &world->stack, count * (int)sizeof( int ), "particle permutation" );
 		b2RadixSortParticleKeys( &world->stack, system->keys, permutation, count );
+		b2ParticleProfileEnd( "sort: radix", radixTicks );
+		b2ParticleProfileBegin( gatherTicks );
 		b2GatherParticles( system, permutation );
 		b2StackFree( &world->stack, permutation );
+		b2ParticleProfileEnd( "sort: gather", gatherTicks );
 	}
 
+	b2ParticleProfileBegin( stripTicks );
 	b2BuildParticleStrips( system );
+	b2ParticleProfileEnd( "sort: strips", stripTicks );
 }
 
 // Check the layout invariants: keys are sorted, strips hold whole rows and cover all particles,
