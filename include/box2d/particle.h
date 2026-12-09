@@ -441,7 +441,11 @@ B2_API void b2ParticleSystem_SetIterationCount( b2ParticleSystemId systemId, int
 /// Get the number of particle iterations per world step.
 B2_API int b2ParticleSystem_GetIterationCount( b2ParticleSystemId systemId );
 
-/// Set the maximum particle count. 0 means no maximum.
+/// Set the maximum particle count. 0 means no maximum. The count may not be lowered below the current
+/// particle count. As LiquidFun, the maximum is enforced through the buffer capacity: if the buffers
+/// were already allocated beyond a newly lowered maximum, particles can still be created until the
+/// buffers are full. When the system is full, creation returns B2_NULL_INDEX, or destroys the oldest
+/// particle if destruction by age is enabled.
 B2_API void b2ParticleSystem_SetMaxParticleCount( b2ParticleSystemId systemId, int count );
 
 /// Get the maximum particle count. 0 means no maximum.
@@ -580,7 +584,9 @@ B2_API b2Vec2 b2ParticleGroup_GetLinearVelocity( b2ParticleGroupId groupId );
 /// Get the angular velocity of the group.
 B2_API float b2ParticleGroup_GetAngularVelocity( b2ParticleGroupId groupId );
 
-/// Get the group transform, relative to the system origin. This is the creation transform.
+/// Get the group transform, relative to the system origin. For a rigid group this is updated every
+/// step with the motion of the group (as LiquidFun SolveRigid). For other groups it is the transform
+/// the group was created with (identity for groups made by a split).
 B2_API b2Transform b2ParticleGroup_GetTransform( b2ParticleGroupId groupId );
 
 /// Distribute a force over the particles of the group.

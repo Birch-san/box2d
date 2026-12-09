@@ -382,7 +382,20 @@ static bool b2ParticleCandidateCallback( int proxyId, uint64_t userData, void* c
 	candidate->invMass = bodySim->invMass;
 	candidate->invInertia = bodySim->invInertia;
 
-	if ( body->setIndex == b2_awakeSet )
+	// The motion of the body during the step is predicted from its velocity before the particle phase
+	// changed it (the velocity realised by the last rigid body solve). The impulses of particle stages
+	// are transient: a light body pushed by the weight of the fluid is held back by its joints and
+	// contacts in the rigid solve, so predicting with them lets particles pass through it.
+	const b2ParticleStepContext* stepContext = &world->particleStepContext;
+	int snapshotIndex =
+		shape->bodyId < stepContext->bodySnapshotMap.count ? stepContext->bodySnapshotMap.data[shape->bodyId] : B2_NULL_INDEX;
+	if ( snapshotIndex != B2_NULL_INDEX )
+	{
+		const b2ParticleBodySnapshot* snapshot = stepContext->bodySnapshots.data + snapshotIndex;
+		candidate->linearVelocity = snapshot->linearVelocity;
+		candidate->angularVelocity = snapshot->angularVelocity;
+	}
+	else if ( body->setIndex == b2_awakeSet )
 	{
 		b2BodyState* state = set->bodyStates.data + body->localIndex;
 		candidate->linearVelocity = state->linearVelocity;
@@ -400,16 +413,25 @@ static bool b2ParticleCandidateCallback( int proxyId, uint64_t userData, void* c
 
 // Query the broad-phase trees for shapes overlapping a box relative to the system origin. The trees
 // are quiescent during the particle phase so concurrent queries are safe.
-void b2QueryParticleCandidates( b2World* world, b2ParticleSystem* system, b2ParticleStripOutput* output, b2AABB box )
+// movingMargin grows the box for the trees of kinematic and dynamic bodies.
+void b2QueryParticleCandidates( b2World* world, b2ParticleSystem* system, b2ParticleStripOutput* output, b2AABB box,
+								float movingMargin )
 {
 	b2Array_Clear( output->candidates );
 
 	b2AABB worldBox = b2OffsetAABB( box, system->origin );
+	b2AABB movingBox = worldBox;
+	movingBox.lowerBound.x -= movingMargin;
+	movingBox.lowerBound.y -= movingMargin;
+	movingBox.upperBound.x += movingMargin;
+	movingBox.upperBound.y += movingMargin;
+
 	b2ParticleQueryContext queryContext = { world, system, output };
 	uint64_t maskBits = system->def.filter.maskBits;
 	for ( int i = 0; i < b2_bodyTypeCount; ++i )
 	{
-		b2DynamicTree_OverlapAABB( world->broadPhase.trees + i, worldBox, maskBits, b2ParticleCandidateCallback,
+		b2AABB queryBox = i == b2_staticBody ? worldBox : movingBox;
+		b2DynamicTree_OverlapAABB( world->broadPhase.trees + i, queryBox, maskBits, b2ParticleCandidateCallback,
 								   &queryContext );
 	}
 }
@@ -518,7 +540,7 @@ void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepCo
 		box.lowerBound = b2Sub( box.lowerBound, extension );
 		box.upperBound = b2Add( box.upperBound, extension );
 
-		b2QueryParticleCandidates( world, system, output, box );
+		b2QueryParticleCandidates( world, system, output, box, 0.0f );
 
 		int candidateCount = output->candidates.count;
 		if ( candidateCount == 0 )

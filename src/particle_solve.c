@@ -46,9 +46,12 @@ static void b2LimitBodyVelocity( b2BodyState* state, float maxLinearSpeed )
 }
 
 // Same maths as b2Body_ApplyLinearImpulse. The point and center are relative to the system origin.
-static void b2ApplyParticleImpulseToBody( b2BodyState* state, float invMass, float invInertia, b2Vec2 center,
-										  b2Vec2 point, b2Vec2 impulse, float maxLinearSpeed )
+// Serial stages only: the velocity before the particle phase is recorded for the collision stage.
+static void b2ApplyParticleImpulseToBody( b2World* world, int bodyId, b2BodyState* state, float invMass,
+										  float invInertia, b2Vec2 center, b2Vec2 point, b2Vec2 impulse,
+										  float maxLinearSpeed )
 {
+	b2RecordParticleBodyVelocity( world, bodyId, state );
 	state->linearVelocity = b2MulAdd( state->linearVelocity, invMass, impulse );
 	state->angularVelocity += invInertia * b2Cross( b2Sub( point, center ), impulse );
 	b2LimitBodyVelocity( state, maxLinearSpeed );
@@ -374,7 +377,8 @@ void b2ParticleApplyBodyImpulsesStage( b2ParticleSystem* system, b2ParticleStepC
 		}
 
 		b2Vec2 p = positions[bodyContacts[k].particleIndex];
-		b2ApplyParticleImpulseToBody( ref->state, ref->invMass, ref->invInertia, ref->center, p, f, maxLinearSpeed );
+		b2ApplyParticleImpulseToBody( context->world, ref->bodyId, ref->state, ref->invMass, ref->invInertia, ref->center, p,
+									  f, maxLinearSpeed );
 	}
 }
 
@@ -403,10 +407,44 @@ void b2ParticleLimitVelocityStage( b2ParticleSystem* system, b2ParticleStepConte
 	}
 }
 
+// Advance the candidates of a strip by time t along their predicted motion: the pose, center and
+// bounds at t of a body moving with the candidate velocity (the velocity before the particle phase).
+static void b2AdvanceParticleCandidates( b2World* world, b2ParticleStripOutput* output, float t )
+{
+	b2ParticleShapeCandidate* candidates = output->candidates.data;
+	for ( int c = 0; c < output->candidates.count; ++c )
+	{
+		b2ParticleShapeCandidate* candidate = candidates + c;
+		b2Vec2 v = candidate->linearVelocity;
+		float w = candidate->angularVelocity;
+		if ( v.x == 0.0f && v.y == 0.0f && w == 0.0f )
+		{
+			continue;
+		}
+
+		b2Rot q0 = candidate->transform.q;
+		b2Vec2 localCenter = b2InvRotateVector( q0, b2Sub( candidate->center, candidate->transform.p ) );
+		candidate->center = b2MulAdd( candidate->center, t, v );
+		candidate->transform.q = b2IntegrateRotation( q0, t * w );
+		candidate->transform.p = b2Sub( candidate->center, b2RotateVector( candidate->transform.q, localCenter ) );
+
+		const b2Shape* shape = world->shapes.data + candidate->shapeId;
+		b2WorldTransform transform = { { candidate->transform.p.x, candidate->transform.p.y }, candidate->transform.q };
+		candidate->box = b2ComputeShapeAABB( shape, transform );
+	}
+}
+
 // As LiquidFun SolveCollision, with the displacement relative to the body instead of LiquidFun's
-// previous body transform. The particle is ray cast against the shape in the current body frame using
+// previous body transform. The particle is ray cast against the shape in the body frame using
 // dt * (v_particle - v_body(p)). On a hit the end position is the hit point carried along with the
 // body plus a slop along the normal. The momentum lost by the particle is given to the body (deferred).
+//
+// The body motion is predicted from the body velocity before the particle phase of this step (see
+// b2ParticleCandidateCallback). Bodies do not move between particle iterations, but particles hit in
+// an iteration are carried along with the predicted motion, so iteration k collides against the pose
+// predicted at k * dt. A particle that starts the iteration slightly inside a shape (the body moved a
+// little differently than predicted, LiquidFun's ray casts ignore it) is pushed out along the shape
+// normal to the slop distance, if it is less than a particle radius deep.
 void b2ParticleCollisionStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
 							   int workerIndex )
 {
@@ -420,6 +458,7 @@ void b2ParticleCollisionStage( b2ParticleSystem* system, b2ParticleStepContext* 
 	b2Vec2* velocities = system->buffers.velocities;
 	const uint32_t* flags = system->buffers.flags;
 	float slop = B2_LINEAR_SLOP;
+	float maxPushOut = 0.5f * system->diameter;
 
 	for ( int s = stripStart; s < stripEnd; ++s )
 	{
@@ -441,12 +480,17 @@ void b2ParticleCollisionStage( b2ParticleSystem* system, b2ParticleStepContext* 
 		box.lowerBound = b2Sub( box.lowerBound, margin );
 		box.upperBound = b2Add( box.upperBound, margin );
 
-		b2QueryParticleCandidates( world, system, output, box );
+		b2QueryParticleCandidates( world, system, output, box, context->movingBodyMargin );
 
 		int candidateCount = output->candidates.count;
 		if ( candidateCount == 0 )
 		{
 			continue;
+		}
+
+		if ( context->iteration > 0 )
+		{
+			b2AdvanceParticleCandidates( world, output, (float)context->iteration * dt );
 		}
 
 		const b2ParticleShapeCandidate* candidates = output->candidates.data;
@@ -481,9 +525,67 @@ void b2ParticleCollisionStage( b2ParticleSystem* system, b2ParticleStepContext* 
 				b2RayCastInput input = { p, translation, 1.0f };
 				b2CastOutput output1 = b2RayCastShape( &input, shape, candidate->transform );
 
-				// A zero normal means the ray started inside the shape. LiquidFun reports no hit then.
-				if ( output1.hit == false || ( output1.normal.x == 0.0f && output1.normal.y == 0.0f ) )
+				if ( output1.hit == false )
 				{
+					// A ray that ends within the slop of the surface is treated like a hit: the particle
+					// keeps the slop distance, so a slightly different body motion does not put it inside.
+					if ( end.x < cb.lowerBound.x - slop || cb.upperBound.x + slop < end.x || end.y < cb.lowerBound.y - slop ||
+						 cb.upperBound.y + slop < end.y )
+					{
+						continue;
+					}
+
+					float distance;
+					b2Vec2 n;
+					b2ParticleShapeDistance( shape, candidate->transform, end, &distance, &n );
+					if ( distance < 0.0f || slop <= distance || b2Dot( translation, n ) >= 0.0f )
+					{
+						continue;
+					}
+
+					b2Vec2 newVelocity = b2MulAdd( v, ( slop - distance ) * inv_dt, n );
+					if ( candidate->invMass > 0.0f && ( flags[a] & b2_wallParticle ) == 0 )
+					{
+						b2ParticleBodyImpulse* impulse = b2Array_Emplace( output->impulses );
+						impulse->bodyId = candidate->bodyId;
+						impulse->point = b2MulSub( end, distance, n );
+						impulse->impulse = b2MulSV( particleMass, b2Sub( v, newVelocity ) );
+					}
+
+					v = newVelocity;
+					continue;
+				}
+
+				// A zero normal means the ray started inside the shape. LiquidFun reports no hit then.
+				// Shallow penetration is resolved along the shape normal instead.
+				if ( output1.normal.x == 0.0f && output1.normal.y == 0.0f )
+				{
+					float distance;
+					b2Vec2 n;
+					b2ParticleShapeDistance( shape, candidate->transform, p, &distance, &n );
+					if ( distance >= 0.0f || -distance > maxPushOut )
+					{
+						continue;
+					}
+
+					// Move the relative end position out to the slop distance along the normal
+					b2Vec2 surface = b2MulSub( p, distance, n );
+					float separation = b2Dot( b2Sub( end, surface ), n );
+					if ( separation >= slop )
+					{
+						continue;
+					}
+
+					b2Vec2 newVelocity = b2MulAdd( v, ( slop - separation ) * inv_dt, n );
+					if ( candidate->invMass > 0.0f && ( flags[a] & b2_wallParticle ) == 0 )
+					{
+						b2ParticleBodyImpulse* impulse = b2Array_Emplace( output->impulses );
+						impulse->bodyId = candidate->bodyId;
+						impulse->point = surface;
+						impulse->impulse = b2MulSV( particleMass, b2Sub( v, newVelocity ) );
+					}
+
+					v = newVelocity;
 					continue;
 				}
 
@@ -548,8 +650,8 @@ void b2ParticleApplyCollisionImpulsesStage( b2ParticleSystem* system, b2Particle
 			b2BodyState* state = b2Array_Get( set->bodyStates, body->localIndex );
 			b2BodySim* bodySim = b2Array_Get( set->bodySims, body->localIndex );
 			b2Vec2 center = b2SubPos( bodySim->center, system->origin );
-			b2ApplyParticleImpulseToBody( state, bodySim->invMass, bodySim->invInertia, center, impulse->point,
-										  impulse->impulse, maxLinearSpeed );
+			b2ApplyParticleImpulseToBody( world, impulse->bodyId, state, bodySim->invMass, bodySim->invInertia, center,
+										  impulse->point, impulse->impulse, maxLinearSpeed );
 		}
 
 		b2Array_Clear( output->impulses );
@@ -1560,8 +1662,8 @@ void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContex
 
 			if ( ref->isDynamic && ref->state != NULL )
 			{
-				b2ApplyParticleImpulseToBody( ref->state, ref->invMass, ref->invInertia, ref->center, p,
-											  b2MulSV( -f, n ), maxLinearSpeed );
+				b2ApplyParticleImpulseToBody( world, ref->bodyId, ref->state, ref->invMass, ref->invInertia, ref->center,
+											  p, b2MulSV( -f, n ), maxLinearSpeed );
 			}
 		}
 	}

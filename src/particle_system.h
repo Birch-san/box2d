@@ -356,6 +356,16 @@ typedef struct b2ParticleStageSlot
 	char padding2[64 - sizeof( b2AtomicInt )];
 } b2ParticleStageSlot;
 
+// The velocity of a body before the particle phase of the current world step changed it
+typedef struct b2ParticleBodySnapshot
+{
+	int bodyId;
+	b2Vec2 linearVelocity;
+	float angularVelocity;
+} b2ParticleBodySnapshot;
+
+b2DeclareArray( b2ParticleBodySnapshot );
+
 typedef struct b2ParticleWorker
 {
 	b2ParticleStepContext* context;
@@ -384,6 +394,17 @@ typedef struct b2ParticleStepContext
 	// a batch of this step published.
 	int stepInlineSlotCount;
 	int stepMaxSlotCount;
+
+	// Velocities of the bodies that particle stages pushed in this world step, before the first push,
+	// and a map from body id to snapshot (B2_NULL_INDEX if none). World level, so a system also sees
+	// the pushes of systems solved before it. Written only by serial stages, read by the candidate
+	// queries of per strip stages. See b2RecordParticleBodyVelocity.
+	b2Array( b2ParticleBodySnapshot ) bodySnapshots;
+	b2Array( int ) bodySnapshotMap;
+
+	// Upper bound of the distance a point of an awake body travels during this world step. Collision
+	// queries grow their box by it in the trees of moving bodies, so a body moving into a strip is found.
+	float movingBodyMargin;
 
 	// Tasks of the batch of the current system and the index of the orchestrating task
 	int taskCount;
@@ -440,7 +461,8 @@ int b2ParticleContactRun( const b2Vec2* positions, const uint32_t* flags, int a,
 						  float diameter, b2ParticleContact* out );
 void b2ParticleShapeDistance( const b2Shape* shape, b2Transform transform, b2Vec2 point, float* distance,
 							  b2Vec2* normal );
-void b2QueryParticleCandidates( b2World* world, b2ParticleSystem* system, b2ParticleStripOutput* output, b2AABB box );
+void b2QueryParticleCandidates( b2World* world, b2ParticleSystem* system, b2ParticleStripOutput* output, b2AABB box,
+								float movingMargin );
 void b2FindParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
 								  int stripEnd, int workerIndex );
 void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
@@ -504,6 +526,7 @@ void b2ParticleProfileAdd( const char* name, uint64_t ticks );
 void b2BeginParticles( b2World* world );
 bool b2AdvanceParticles( b2World* world );
 void b2DestroyParticleStepContext( b2ParticleStepContext* context );
+void b2RecordParticleBodyVelocity( b2World* world, int bodyId, const b2BodyState* state );
 
 // Run fcn over [0, itemCount) in blocks of blockSize items. Called from a serial stage this spreads
 // the blocks over the tasks of the particle batch and returns when all blocks are done. Otherwise, or

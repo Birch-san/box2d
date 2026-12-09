@@ -1524,9 +1524,9 @@ static uint32_t RunAllFeatures( int workerCount, int iterationCount, FeatureStep
 // LiquidFun), so this scene also depends on the C library.
 #if B2_PARTICLE_STRIP_TARGET == 256
 #if defined( BOX2D_DOUBLE_PRECISION )
-static const uint32_t AllFeaturesExpectedHashes[2] = { 0xC11E49BF, 0x503173A0 };
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0xEE616BB5, 0x3736C10E };
 #else
-static const uint32_t AllFeaturesExpectedHashes[2] = { 0x0B71C46E, 0x2890DC8E };
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0xE1A1AA16, 0x1E88F7C2 };
 #endif
 #define ALL_FEATURES_EXPECTED_HASHES
 #endif

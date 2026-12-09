@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Erin Catto
 // SPDX-License-Identifier: MIT
 
+#include "body.h"
 #include "core.h"
 #include "particle_system.h"
 #include "physics_world.h"
 #include "platform.h"
 #include "solver.h"
+#include "solver_set.h"
 #include "task.h"
 
 #include <limits.h>
@@ -659,6 +661,41 @@ void b2BeginParticles( b2World* world )
 {
 	// The slot and stamp arrays persist across steps
 	b2ParticleStepContext* context = &world->particleStepContext;
+
+	// Forget the body velocities of the previous step. Bodies are not created during the step.
+	for ( int i = 0; i < context->bodySnapshots.count; ++i )
+	{
+		context->bodySnapshotMap.data[context->bodySnapshots.data[i].bodyId] = B2_NULL_INDEX;
+	}
+	b2Array_Clear( context->bodySnapshots );
+
+	// Bound of the body motion during the step for the collision queries
+	context->movingBodyMargin = 0.0f;
+	if ( world->particleSystems.count > 0 )
+	{
+		float timeStep = world->stepContext->dt;
+		b2SolverSet* awakeSet = b2Array_Get( world->solverSets, b2_awakeSet );
+		for ( int i = 0; i < awakeSet->bodySims.count; ++i )
+		{
+			const b2BodyState* state = awakeSet->bodyStates.data + i;
+			const b2BodySim* sim = awakeSet->bodySims.data + i;
+			float distance =
+				timeStep * ( b2Length( state->linearVelocity ) + b2AbsFloat( state->angularVelocity ) * sim->maxExtent );
+			context->movingBodyMargin = b2MaxFloat( context->movingBodyMargin, distance );
+		}
+	}
+
+	int bodyCapacity = world->bodies.count;
+	if ( context->bodySnapshotMap.count < bodyCapacity )
+	{
+		int oldCount = context->bodySnapshotMap.count;
+		b2Array_Resize( context->bodySnapshotMap, bodyCapacity );
+		for ( int i = oldCount; i < bodyCapacity; ++i )
+		{
+			context->bodySnapshotMap.data[i] = B2_NULL_INDEX;
+		}
+	}
+
 	context->world = world;
 	context->system = NULL;
 	context->systemIndex = -1;
@@ -670,8 +707,27 @@ void b2BeginParticles( b2World* world )
 	context->color = 0;
 }
 
+// Serial stages call this before a particle stage changes the velocity of a body. The first call of a
+// world step keeps the velocity the body had before the particle phase, i.e. the velocity realised by
+// the last rigid body solve.
+void b2RecordParticleBodyVelocity( b2World* world, int bodyId, const b2BodyState* state )
+{
+	b2ParticleStepContext* context = &world->particleStepContext;
+	B2_ASSERT( 0 <= bodyId && bodyId < context->bodySnapshotMap.count );
+	if ( context->bodySnapshotMap.data[bodyId] != B2_NULL_INDEX )
+	{
+		return;
+	}
+
+	context->bodySnapshotMap.data[bodyId] = context->bodySnapshots.count;
+	b2ParticleBodySnapshot snapshot = { bodyId, state->linearVelocity, state->angularVelocity };
+	b2Array_Push( context->bodySnapshots, snapshot );
+}
+
 void b2DestroyParticleStepContext( b2ParticleStepContext* context )
 {
+	b2Array_Destroy( context->bodySnapshots );
+	b2Array_Destroy( context->bodySnapshotMap );
 	b2Free( context->slots, context->slotCapacity * sizeof( b2ParticleStageSlot ) );
 	b2Free( context->blockStamps, context->blockStampCapacity * sizeof( b2AtomicInt ) );
 	context->slots = NULL;

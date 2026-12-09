@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Erin Catto
 // SPDX-License-Identifier: MIT
 
+#include "particle_scenes.h"
 #include "particle_system.h"
 #include "physics_world.h"
 #include "test_macros.h"
@@ -343,7 +344,9 @@ static int ParticlePoolTest( void )
 	int count = b2ParticleSystem_GetParticleCount( systemId );
 	ENSURE( count > 500 );
 
-	for ( int i = 0; i < 600; ++i )
+	// 900 steps: the slosh of the dam break decays slowly. Mean speeds 0.30, 0.060, 0.042, 0.032 after
+	// 300, 600, 900, 1200 steps, 0.005 after 2400.
+	for ( int i = 0; i < 900; ++i )
 	{
 		b2World_Step( worldId, 1.0f / 60.0f, 4 );
 
@@ -561,6 +564,244 @@ static int ParticleTunnelTest( void )
 	return 0;
 }
 
+// Particles in the box of the LiquidFun wave machine (a jointed dynamic box, 0.1 thick walls) must
+// stay inside, with the motor turning the box and held still, with 1 and 3 iterations. Before the
+// collision stage predicted body motion from the velocity before the particle phase, particles fell
+// through the floor (the fluid's weight pushed the light box down in the particle stages).
+static int RunWaveMachine( bool motor, int iterationCount, int stepCount )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	ParticleScene scene;
+	CreateParticleScene( &scene, worldId, e_particleWaveMachine );
+	b2ParticleSystem_SetIterationCount( scene.systemId, iterationCount );
+
+	int maxOutside = 0;
+	for ( int step = 0; step < stepCount; ++step )
+	{
+		UpdateParticleScene( &scene, 1.0f / 60.0f );
+		if ( motor == false )
+		{
+			b2RevoluteJoint_SetTargetMotorSpeed( scene.jointId, 0.0f );
+		}
+
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		// Count particles beyond the middle of a wall
+		b2WorldTransform xf = b2Body_GetTransform( scene.bodyId );
+		b2Transform transform = { { (float)xf.p.x, (float)xf.p.y }, xf.q };
+		int count = b2ParticleSystem_GetParticleCount( scene.systemId );
+		const b2Vec2* positions = b2ParticleSystem_GetPositions( scene.systemId );
+		int outside = 0;
+		for ( int i = 0; i < count; ++i )
+		{
+			b2Vec2 local = b2InvTransformPoint( transform, positions[i] );
+			if ( fabsf( local.x ) > 2.0f || fabsf( local.y ) > 1.0f )
+			{
+				outside += 1;
+			}
+		}
+
+		maxOutside = b2MaxInt( maxOutside, outside );
+	}
+
+	b2DestroyWorld( worldId );
+	return maxOutside;
+}
+
+static int ParticleWaveMachineTest( void )
+{
+	for ( int iterationCount = 1; iterationCount <= 3; iterationCount += 2 )
+	{
+		int moving = RunWaveMachine( true, iterationCount, 300 );
+		int still = RunWaveMachine( false, iterationCount, 300 );
+		printf( "  iterations=%d outside: motor %d still %d\n", iterationCount, moving, still );
+		ENSURE( moving == 0 );
+		ENSURE( still == 0 );
+	}
+
+	return 0;
+}
+
+// A cup open at the top: a floor and two walls of thickness 2 * t around [-halfWidth, halfWidth] x
+// [-halfHeight, halfHeight]
+static b2BodyId CreateCup( b2WorldId worldId, b2BodyType type, b2Vec2 position, float density, float halfWidth,
+						   float halfHeight, float t )
+{
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = type;
+	bodyDef.position = (b2Pos){ position.x, position.y };
+	b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	shapeDef.density = density;
+	b2Polygon floor = b2MakeOffsetBox( halfWidth + 2.0f * t, t, (b2Vec2){ 0.0f, -halfHeight - t }, b2Rot_identity );
+	b2Polygon left = b2MakeOffsetBox( t, halfHeight, (b2Vec2){ -halfWidth - t, 0.0f }, b2Rot_identity );
+	b2Polygon right = b2MakeOffsetBox( t, halfHeight, (b2Vec2){ halfWidth + t, 0.0f }, b2Rot_identity );
+	b2CreatePolygonShape( bodyId, &shapeDef, &floor );
+	b2CreatePolygonShape( bodyId, &shapeDef, &left );
+	b2CreatePolygonShape( bodyId, &shapeDef, &right );
+	return bodyId;
+}
+
+// A light dynamic cup full of water rests on the ground. No particle passes through its thin walls.
+static int ParticleDynamicCupTest( void )
+{
+	for ( int iterationCount = 1; iterationCount <= 3; iterationCount += 2 )
+	{
+		b2WorldDef worldDef = b2DefaultWorldDef();
+		b2WorldId worldId = b2CreateWorld( &worldDef );
+		b2BodyDef bodyDef = b2DefaultBodyDef();
+		b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+		b2ShapeDef shapeDef = b2DefaultShapeDef();
+		b2Polygon ground = b2MakeOffsetBox( 20.0f, 0.5f, (b2Vec2){ 0.0f, -0.5f }, b2Rot_identity );
+		b2CreatePolygonShape( groundId, &shapeDef, &ground );
+
+		float t = 0.04f;
+		b2BodyId cupId = CreateCup( worldId, b2_dynamicBody, (b2Vec2){ 0.0f, 0.5f + 2.0f * t }, 0.2f, 1.0f, 0.5f, t );
+
+		b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+		systemDef.radius = 0.04f;
+		systemDef.iterationCount = iterationCount;
+		b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
+		CreateBlock( systemId, (b2Vec2){ 0.0f, 0.45f }, 0.9f, 0.35f );
+
+		int maxOutside = 0;
+		for ( int step = 0; step < 300; ++step )
+		{
+			b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+			b2WorldTransform xf = b2Body_GetTransform( cupId );
+			b2Transform transform = { { (float)xf.p.x, (float)xf.p.y }, xf.q };
+			int count = b2ParticleSystem_GetParticleCount( systemId );
+			const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+			int outside = 0;
+			for ( int i = 0; i < count; ++i )
+			{
+				b2Vec2 local = b2InvTransformPoint( transform, positions[i] );
+				if ( fabsf( local.x ) > 1.0f + t || local.y < -0.5f - t )
+				{
+					outside += 1;
+				}
+			}
+
+			maxOutside = b2MaxInt( maxOutside, outside );
+		}
+
+		b2Vec2 cupPosition = { (float)b2Body_GetPosition( cupId ).x, (float)b2Body_GetPosition( cupId ).y };
+		printf( "  iterations=%d outside %d, cup (%g, %g)\n", iterationCount, maxOutside, cupPosition.x, cupPosition.y );
+		ENSURE( maxOutside == 0 );
+		ENSURE( fabsf( cupPosition.y - ( 0.5f + 2.0f * t ) ) < 0.05f );
+		b2DestroyWorld( worldId );
+	}
+
+	return 0;
+}
+
+// A fast kinematic paddle sweeps back and forth through still water. No particle ends up inside the
+// paddle or passes through it.
+static int RunPaddle( int iterationCount, float speed, int* insideCount )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 3.0f, 2.0f );
+
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = 0.04f;
+	systemDef.iterationCount = iterationCount;
+	b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
+	CreateBlock( systemId, (b2Vec2){ 0.2f, 0.4f }, 2.75f, 0.38f );
+
+	float halfThickness = 0.04f;
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = b2_kinematicBody;
+	bodyDef.position = (b2Pos){ -2.8f, 0.6f };
+	b2BodyId paddleId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	b2Polygon box = b2MakeBox( halfThickness, 0.6f );
+	b2CreatePolygonShape( paddleId, &shapeDef, &box );
+
+	for ( int step = 0; step < 60; ++step )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	}
+
+	b2Body_SetLinearVelocity( paddleId, (b2Vec2){ speed, 0.0f } );
+
+	int crossed = 0;
+	*insideCount = 0;
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	int* handles = malloc( count * sizeof( int ) );
+	int* sides = malloc( count * sizeof( int ) );
+	for ( int i = 0; i < count; ++i )
+	{
+		handles[i] = b2ParticleSystem_GetParticleHandle( systemId, i );
+	}
+
+	for ( int step = 0; step < 120; ++step )
+	{
+		float x = (float)b2Body_GetPosition( paddleId ).x;
+		if ( ( x > 2.5f && speed > 0.0f ) || ( x < -2.5f && speed < 0.0f ) )
+		{
+			speed = -speed;
+			b2Body_SetLinearVelocity( paddleId, (b2Vec2){ speed, 0.0f } );
+		}
+
+		const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+		for ( int i = 0; i < count; ++i )
+		{
+			b2Vec2 p = positions[b2ParticleSystem_GetParticleIndex( systemId, handles[i] )];
+			sides[i] = p.y > 1.2f ? 0 : ( p.x > x ? 1 : -1 );
+		}
+
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		x = (float)b2Body_GetPosition( paddleId ).x;
+		positions = b2ParticleSystem_GetPositions( systemId );
+		for ( int i = 0; i < count; ++i )
+		{
+			b2Vec2 p = positions[b2ParticleSystem_GetParticleIndex( systemId, handles[i] )];
+			if ( p.y > 1.2f )
+			{
+				continue;
+			}
+
+			if ( fabsf( p.x - x ) < halfThickness - B2_LINEAR_SLOP )
+			{
+				*insideCount += 1;
+			}
+
+			int side = p.x > x ? 1 : -1;
+			if ( sides[i] != 0 && side != sides[i] )
+			{
+				crossed += 1;
+			}
+		}
+	}
+
+	free( handles );
+	free( sides );
+	b2DestroyWorld( worldId );
+	return crossed;
+}
+
+static int ParticleKinematicPaddleTest( void )
+{
+	for ( int iterationCount = 1; iterationCount <= 3; iterationCount += 2 )
+	{
+		float speeds[] = { 2.0f, 6.0f };
+		for ( int i = 0; i < 2; ++i )
+		{
+			int inside = 0;
+			int crossed = RunPaddle( iterationCount, speeds[i], &inside );
+			printf( "  iterations=%d speed=%g crossed %d inside %d\n", iterationCount, speeds[i], crossed, inside );
+			ENSURE( crossed == 0 );
+			ENSURE( inside == 0 );
+		}
+	}
+
+	return 0;
+}
+
 // How the determinism scene is stepped
 typedef enum StepMode
 {
@@ -657,9 +898,9 @@ static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationC
 // worker count. They depend on the strip partition, so they are only checked for the default target.
 #if B2_PARTICLE_STRIP_TARGET == 256
 #if defined( BOX2D_DOUBLE_PRECISION )
-static const uint32_t ParticleExpectedHashes[2] = { 0x39C2DDE9, 0xAB500A56 };
+static const uint32_t ParticleExpectedHashes[2] = { 0x5576A5C0, 0xD6070A32 };
 #else
-static const uint32_t ParticleExpectedHashes[2] = { 0x3A9F871F, 0x3850B0E3 };
+static const uint32_t ParticleExpectedHashes[2] = { 0x765A9E97, 0xCCFDF3BD };
 #endif
 #define PARTICLE_EXPECTED_HASHES
 #endif
@@ -1169,6 +1410,9 @@ int ParticleTest( void )
 	RUN_SUBTEST( ParticlePoolTest );
 	RUN_SUBTEST( ParticleBodyCouplingTest );
 	RUN_SUBTEST( ParticleTunnelTest );
+	RUN_SUBTEST( ParticleWaveMachineTest );
+	RUN_SUBTEST( ParticleDynamicCupTest );
+	RUN_SUBTEST( ParticleKinematicPaddleTest );
 	RUN_SUBTEST( ParticleOriginTest );
 	RUN_SUBTEST( ParticleDeterminismTest );
 	RUN_SUBTEST( ParticleTaskBudgetTest );

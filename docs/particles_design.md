@@ -285,7 +285,50 @@ each particle, ray-cast in the body's frame using the *relative* displacement
 particle's end position is the hit point carried along with the body plus `B2_LINEAR_SLOP * n`;
 set `v = ( end − p ) / dt` and record impulse `mass * ( v_old − v_new )` on the body (deferred as
 above). This replaces LF's `m_xf0` previous-transform trick, which v3 has no equivalent state for.
-If tests show tunnelling with fast kinematic bodies, revisit.
+
+Bodies do not move during the particle phase; the collision stage *predicts* their motion over the
+step. As implemented (after particles leaked through the floor of the jointed dynamic box of the wave
+machine):
+
+- **Velocity before the particle phase.** `v_body` is the velocity the body had before any particle
+  stage of this world step pushed it, i.e. the velocity realised by the last rigid solve (the analogue
+  of LF's `m_xf0 → m_xf`). The serial stages that change body velocities (deferred body impulses,
+  collision impulses, rigid damping) call `b2RecordParticleBodyVelocity` first, which keeps the
+  velocity of the first push per body and world step in a world level map (`bodySnapshots`, keyed by
+  body id, reset in `b2BeginParticles`, so a second system also discounts the pushes of the first).
+  The candidate query reads the snapshot (or the live state of untouched bodies); all other stages read
+  the live body state (Gauss-Seidel as LF). Without this the weight of the fluid pushed the light box
+  down within the particle step, the relative ray shrank or reversed, and particles sank into the floor.
+- **Pose per iteration.** Particles hit in an iteration are carried along with the predicted motion,
+  so iteration k ray-casts against the pose advanced by `k * dt` (center by `v`, rotation with
+  `b2IntegrateRotation`; the shape bounds are recomputed). Otherwise, with several iterations, a
+  body moving away from the fluid would leave carried particles behind its unmoved surface, and a
+  fast paddle would overtake them.
+- **Moving bodies in the query.** The kinematic and dynamic trees are queried with the strip box
+  grown by `movingBodyMargin`, the largest distance a point of an awake body travels in the step
+  (`dt * ( |v| + |ω| maxExtent )`, computed in `b2BeginParticles`), so a body moving into a strip is
+  a candidate. The static tree uses the plain box.
+- **Slop band.** A ray that misses but ends within `B2_LINEAR_SLOP` of the surface while approaching
+  it gets its normal velocity corrected so it ends at the slop distance. LF let such particles come
+  arbitrarily close, and any small error in the predicted motion then put them inside.
+- **Shallow penetration.** A ray that starts inside a shape (LF ignores it, the particle then falls
+  through) is resolved along the shape normal from `b2ParticleShapeDistance` to the slop distance, if
+  the particle is less than a particle radius deep (deeper particles, e.g. created inside a body, are
+  left alone as LF). The correction impulse goes to the body.
+
+Leak counts (particles beyond the middle of a wall, worst step, before / after): wave machine with the
+motor 381 / 0 and held still 155 / 0 (1 iteration, 300 steps; 0 / 0 with 3 iterations); a light cup of
+water on the ground 83 / 0; a kinematic paddle (0.08 thick) sweeping still water at 6 m/s crossed by
+5 / 0 particles with 1 iteration and 246 / 0 with 3 (1570 / 0 particle steps inside the paddle). Tests:
+`ParticleWaveMachineTest`, `ParticleDynamicCupTest`, `ParticleKinematicPaddleTest`. Buoyancy is
+unchanged: the floating box of the M1 fidelity check rests at 0.675 (1 iteration) and 1.039 (3
+iterations), LF 0.679 and 1.036. The slop band also removes the slop sized bouncing of particles
+resting on walls (a settled pool's maximum particle speed 0.30 → 0.04 m/s after 40 s).
+
+Remaining limits: a body whose velocity changes a lot within the step (a hard impact) can still move
+further than predicted, which the penetration rule only resolves up to a particle radius; thin shapes
+in contact with each other (a paddle touching the floor) can push a penetrating particle out through
+the wrong face; a body moving faster than its fat AABB margin is covered by the moving margin.
 
 ## 8. Deliberate deviations from LiquidFun
 
@@ -724,10 +767,14 @@ pull order with 4 workers and the single threaded forward pull order with 8 work
 
 | scene, iterations | single precision | double precision |
 |---|---|---|
-| dam (`ParticleDeterminismTest`), 1 | `0x3A9F871F` | `0x39C2DDE9` |
-| dam, 2 | `0x3850B0E3` | `0xAB500A56` |
-| all features (`ParticleAllFeaturesDeterminismTest`), 1 | `0x0B71C46E` | `0xC11E49BF` |
-| all features, 2 | `0x2890DC8E` | `0x503173A0` |
+| dam (`ParticleDeterminismTest`), 1 | `0x765A9E97` | `0x5576A5C0` |
+| dam, 2 | `0xCCFDF3BD` | `0xD6070A32` |
+| all features (`ParticleAllFeaturesDeterminismTest`), 1 | `0xE1A1AA16` | `0xEE616BB5` |
+| all features, 2 | `0x1E88F7C2` | `0x3736C10E` |
+
+(Values after the collision prediction fix of §7; before it the dam hashes were `0x3A9F871F` /
+`0x3850B0E3` and `0x39C2DDE9` / `0xAB500A56`, the all features hashes `0x0B71C46E` / `0x2890DC8E` and
+`0xC11E49BF` / `0x503173A0`.)
 
 They are the same in Debug, RelWithDebInfo and Release, with SIMD on and off. Re-baselining found
 that rigid groups rotated with `cosf` / `sinf`: optimized builds on macOS merge the two into
