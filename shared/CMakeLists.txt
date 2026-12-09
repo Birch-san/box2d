@@ -9,6 +9,8 @@ set(BOX2D_SHARED_FILES
 	determinism.h
 	human.c
 	human.h
+	particle_scenes.c
+	particle_scenes.h
 	utils.c
 	utils.h
 )

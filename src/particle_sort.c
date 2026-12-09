@@ -187,7 +187,29 @@ static void b2GatherParticles( b2ParticleSystem* system, const int* permutation 
 		B2_GATHER( userData, void* );
 	}
 
-	// Pairs, triads and handles are remapped here (M2)
+	// Lazily allocated buffers
+	if ( system->buffers.staticPressures != NULL )
+	{
+		B2_GATHER( staticPressures, float );
+	}
+
+	if ( system->buffers.depths != NULL )
+	{
+		B2_GATHER( depths, float );
+	}
+
+	if ( system->buffers.expirationTimes != NULL )
+	{
+		B2_GATHER( expirationTimes, int );
+	}
+
+	if ( system->buffers.handles != NULL )
+	{
+		B2_GATHER( handles, int );
+	}
+
+	// Pairs, triads, handles, pending forces and the expiration time order are remapped here
+	b2RemapParticlesAfterSort( system, permutation );
 }
 
 #undef B2_GATHER

@@ -17,6 +17,7 @@ set(BOX2D_TEST_FILES
     test_math.c
     test_mover.c
     test_particle.c
+    test_particle_features.c
     test_recording.c
     test_restitution.c
     test_shape.c

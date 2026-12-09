@@ -13,6 +13,7 @@
 #pragma once
 
 #include "container.h"
+#include "id_pool.h"
 
 #include "box2d/particle.h"
 #include "box2d/types.h"
@@ -30,13 +31,23 @@ typedef struct b2World b2World;
 #define B2_MAX_PARTICLE_PRESSURE 0.25f
 #define B2_MAX_PARTICLE_FORCE 0.5f
 #define B2_MIN_PARTICLE_BUFFER_CAPACITY 256
+#define B2_MAX_TRIAD_DISTANCE_SQUARED 4.0f
+#define B2_BARRIER_COLLISION_TIME 2.5f
+
+// Static pressure iterations that run as parallel stages. Further iterations run serially.
+#define B2_PARTICLE_PARALLEL_STATIC_PRESSURE_ITERATIONS 8
 
 // Internal group flags, values match LiquidFun
 enum b2ParticleGroupInternalFlags
 {
 	b2_particleGroupWillBeDestroyed = 1 << 3,
 	b2_particleGroupNeedsUpdateDepth = 1 << 4,
-	b2_particleGroupInternalMask = b2_particleGroupWillBeDestroyed | b2_particleGroupNeedsUpdateDepth,
+
+	// Not LiquidFun: keeps a group alive while particles are created for it
+	b2_particleGroupBeingCreated = 1 << 5,
+
+	b2_particleGroupInternalMask =
+		b2_particleGroupWillBeDestroyed | b2_particleGroupNeedsUpdateDepth | b2_particleGroupBeingCreated,
 };
 
 // Particle flag sets, as LiquidFun
@@ -95,6 +106,18 @@ b2DeclareArray( b2ParticleStrip );
 b2DeclareArray( b2ParticleShapeCandidate );
 b2DeclareArray( b2ParticleBodyImpulse );
 b2DeclareArray( b2ParticleBodyRef );
+b2DeclareArray( b2ParticlePair );
+b2DeclareArray( b2ParticleTriad );
+
+// A force on a particle that is applied once at the force stage of the next iteration, as a force
+// added by LiquidFun ParticleApplyForce during the solve.
+typedef struct b2ParticlePendingForce
+{
+	int index;
+	b2Vec2 force;
+} b2ParticlePendingForce;
+
+b2DeclareArray( b2ParticlePendingForce );
 
 // Per strip output arrays, owned by the system and reused across steps because the arena allocator
 // is not thread safe. Only the task processing the strip writes to them.
@@ -121,6 +144,14 @@ typedef struct b2ParticleBuffers
 	// lazily allocated
 	b2ParticleColor* colors;
 	void** userData;
+
+	// lazily allocated, as LiquidFun
+	float* staticPressures;
+	float* depths;
+	int* expirationTimes;
+
+	// Handle of each particle or B2_NULL_INDEX, lazily allocated
+	int* handles;
 } b2ParticleBuffers;
 
 typedef struct b2ParticleSystem
@@ -186,6 +217,41 @@ typedef struct b2ParticleSystem
 	// Groups of this system: indices into world->particleGroups
 	b2Array( int ) groupIds;
 
+	// Transient buffers of M2 passes, lazily allocated with the system capacity
+	b2Vec2* accumulations2;
+	float* staticPressureScratch;
+
+	// Pairs and triads, remapped when particles are re-sorted or removed
+	b2Array( b2ParticlePair ) pairs;
+	b2Array( b2ParticleTriad ) triads;
+
+	// Forces from the barrier, applied in the next iteration
+	b2Array( b2ParticlePendingForce ) pendingForces;
+
+	// Lifetimes, as LiquidFun. indexByExpirationTime has capacity entries and holds count particle
+	// indices sorted by expiration time when expirationTimesRequireSorting is false.
+	int* indexByExpirationTime;
+	int64_t timeElapsed;
+	bool expirationTimesRequireSorting;
+
+	// Handle table: particle index of each handle or B2_NULL_INDEX
+	b2Array( int ) handleIndices;
+	b2IdPool handlePool;
+
+	// Scratch for index remapping
+	b2Array( int ) remap;
+
+	// Query index for queries outside the step, valid while queryStamp == stamp
+	uint32_t* queryKeys;
+	int* queryOrder;
+	int queryCapacity;
+	int queryStamp;
+	int queryCount;
+	double queryLowerX, queryLowerY;
+	int queryMinorBits;
+	uint32_t queryMaxMajor;
+	int queryMajorAxis;
+
 	// Incremented when particle state changes, used to cache group aggregates
 	int stamp;
 
@@ -208,6 +274,9 @@ typedef struct b2ParticleGroup
 	b2Transform transform;
 
 	int count;
+
+	// Rigid group velocity transform of the current iteration, as LiquidFun SolveRigid
+	b2Transform velocityTransform;
 
 	// Cached aggregates, valid when stamp == system->stamp
 	int stamp;
@@ -320,3 +389,102 @@ void b2ParticleIntegrateStage( b2ParticleSystem* system, b2ParticleStepContext* 
 // particle_step.c
 void b2BeginParticles( b2World* world );
 bool b2AdvanceParticles( b2World* world );
+
+// M2 declarations below
+
+// particle_system.c
+void b2RequestParticleDepths( b2ParticleSystem* system );
+void b2RequestParticleExpirationTimes( b2ParticleSystem* system );
+int b2GetQuantizedTimeElapsed( const b2ParticleSystem* system );
+void b2SolveParticleLifetimes( b2ParticleSystem* system, float timeStep );
+void b2SetParticleLifetimeInternal( b2ParticleSystem* system, int index, float lifetime );
+void b2DestroyOldestParticleInternal( b2ParticleSystem* system, int index );
+b2ParticleSystem* b2GetUnlockedParticleSystem( b2ParticleSystemId systemId, b2World** worldOut );
+
+// particle_group.c
+void b2UpdateGroupStatistics( b2World* world, b2ParticleSystem* system );
+bool b2TestPointInProxy( const b2ShapeProxy* proxy, const b2Polygon* polygon, b2Vec2 point );
+b2Polygon b2MakeProxyPolygon( const b2ShapeProxy* proxy );
+
+// particle_pairs.c
+typedef enum b2ParticleConnectionKind
+{
+	// LiquidFun's default ConnectionFilter: everything is necessary
+	b2_particleConnectAll,
+
+	// JoinParticleGroupsFilter: connect particles of groupA (index) with particles of other groups
+	b2_particleConnectJoin,
+
+	// ReactiveFilter: only connections with a reactive particle are necessary
+	b2_particleConnectReactive,
+} b2ParticleConnectionKind;
+
+typedef struct b2ParticleConnectionFilter
+{
+	b2ParticleConnectionKind kind;
+	int groupIndex;
+} b2ParticleConnectionFilter;
+
+void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, const int* indices, int count,
+								  b2Array( b2ParticleContact ) * contacts );
+void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter, int joinGroupB,
+							 const b2ParticleContact* contacts, int contactCount );
+void b2RemapParticlesAfterSort( b2ParticleSystem* system, const int* permutation );
+void b2RemapParticlesAfterCompaction( b2ParticleSystem* system, const int* newIndices, int oldCount );
+void b2ParticleReactiveStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							  int workerIndex );
+void b2ParticlePendingForceStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								  int stripEnd, int workerIndex );
+void b2ParticleElasticStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							 int workerIndex );
+void b2ParticleSpringStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							int workerIndex );
+void b2ParticleBarrierStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							 int workerIndex );
+
+// particle_query.c
+typedef bool b2ParticleCellFcn( int index, void* context );
+void b2QueryParticleCellsInStep( const b2ParticleSystem* system, int indexA, int indexB, b2ParticleCellFcn* fcn,
+								 void* context );
+void b2InvalidateParticleQueries( b2ParticleSystem* system );
+void b2FreeParticleQueryIndex( b2ParticleSystem* system );
+
+// particle_solve.c
+void b2ParticleLifetimesStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							   int workerIndex );
+void b2ParticleStrictContactStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								   int stripEnd, int workerIndex );
+void b2ParticleDepthStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+						   int workerIndex );
+void b2ParticleViscousBodyStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+								 int workerIndex );
+void b2ParticleViscousStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							 int workerIndex );
+void b2ParticleRepulsiveStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							   int workerIndex );
+void b2ParticlePowderStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							int workerIndex );
+void b2ParticleTensileClearStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								  int stripEnd, int workerIndex );
+void b2ParticleTensileAccumulateStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+									   int stripEnd, int workerIndex );
+void b2ParticleTensileStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							 int workerIndex );
+void b2ParticleSolidStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+						   int workerIndex );
+void b2ParticleColorMixingStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+								 int workerIndex );
+void b2ParticleStaticPressureIteration( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+										int stripEnd, int iteration );
+void b2ParticleStaticPressureFinishStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+										  int stripEnd, int workerIndex );
+void b2ParticleExtraDampingBodyStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+									  int stripEnd, int workerIndex );
+void b2ParticleRigidStatisticsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+									 int stripEnd, int workerIndex );
+void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								  int stripEnd, int workerIndex );
+void b2ParticleRigidPrepareStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								  int stripEnd, int workerIndex );
+void b2ParticleRigidStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+						   int workerIndex );

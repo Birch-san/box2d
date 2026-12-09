@@ -28,6 +28,10 @@ enum b2ParticleStageCondition
 	b2_particleStageNeedsForce = 1 << 0,
 	b2_particleStageNeedsContacts = 1 << 1,
 	b2_particleStageNeedsBodyContacts = 1 << 2,
+	b2_particleStageNeedsStrictContactCheck = 1 << 3,
+
+	// Static pressure iteration k runs if k < staticPressureIterations. Bits 8 to 15.
+	b2_particleStageStaticPressureIteration0 = 1 << 8,
 };
 
 typedef struct b2ParticleStage
@@ -58,20 +62,67 @@ static void b2ParticleSortStage( b2ParticleSystem* system, b2ParticleStepContext
 	b2SortParticles( context->world, system );
 }
 
-// Per iteration stage order of LiquidFun b2ParticleSystem::Solve. M2 adds lifetimes, depth, reactive,
-// viscous, repulsive, powder, tensile, solid, color mixing, static pressure, extra damping, elastic,
-// spring, rigid damping, barrier and rigid stages to this table.
+// Static pressure iterations run as parallel stages, see b2ParticleStaticPressureIteration
+#define B2_STATIC_PRESSURE_STAGE( T )                                                                                    \
+	static void b2ParticleStaticPressureStage##T( b2ParticleSystem* system, b2ParticleStepContext* context,             \
+												  int stripStart, int stripEnd, int workerIndex )                     \
+	{                                                                                                                    \
+		B2_UNUSED( workerIndex );                                                                                        \
+		b2ParticleStaticPressureIteration( system, context, stripStart, stripEnd, T );                                   \
+	}
+
+B2_STATIC_PRESSURE_STAGE( 0 )
+B2_STATIC_PRESSURE_STAGE( 1 )
+B2_STATIC_PRESSURE_STAGE( 2 )
+B2_STATIC_PRESSURE_STAGE( 3 )
+B2_STATIC_PRESSURE_STAGE( 4 )
+B2_STATIC_PRESSURE_STAGE( 5 )
+B2_STATIC_PRESSURE_STAGE( 6 )
+B2_STATIC_PRESSURE_STAGE( 7 )
+
+#undef B2_STATIC_PRESSURE_STAGE
+
+_Static_assert( B2_PARTICLE_PARALLEL_STATIC_PRESSURE_ITERATIONS == 8, "static pressure stage rows" );
+
+#define B2_SP_ITERATION( T ) ( b2_particleStageStaticPressureIteration0 << ( T ) )
+
+// Per iteration stage order of LiquidFun b2ParticleSystem::Solve. Lifetimes only run in the first
+// iteration of a step (see b2ParticleLifetimesStage).
 // clang-format off
 static const b2ParticleStage b2_particleStages[] = {
+	{ "lifetimes",			 b2_particleStageSerial,   b2ParticleLifetimesStage,			  0, 0, 0 },
 	{ "zombies",			 b2_particleStageSerial,   b2ParticleZombieStage,				  b2_zombieParticle, 0, 0 },
 	{ "sort",				 b2_particleStageSerial,   b2ParticleSortStage,					  0, 0, 0 },
 	{ "contacts",			 b2_particleStagePerStrip, b2FindParticleContactsStage,			  0, 0, 0 },
 	{ "body contacts",		 b2_particleStagePerStrip, b2FindParticleBodyContactsStage,		  0, 0, 0 },
+	{ "strict contacts",	 b2_particleStagePerStrip, b2ParticleStrictContactStage,		  0, 0, b2_particleStageNeedsStrictContactCheck },
 	{ "merge contacts",		 b2_particleStageSerial,   b2MergeParticleContactsStage,		  0, 0, 0 },
 	{ "body weights",		 b2_particleStagePerStrip, b2ParticleWeightsBodyStage,			  0, 0, 0 },
 	{ "weights",			 b2_particleStageColored,  b2ParticleWeightsStage,				  0, 0, b2_particleStageNeedsContacts },
+	{ "depth",				 b2_particleStageSerial,   b2ParticleDepthStage,				  0, b2_particleGroupNeedsUpdateDepth, 0 },
+	{ "reactive",			 b2_particleStageSerial,   b2ParticleReactiveStage,				  b2_reactiveParticle, 0, 0 },
 	{ "force",				 b2_particleStagePerStrip, b2ParticleForceStage,				  0, 0, b2_particleStageNeedsForce },
+	{ "pending forces",		 b2_particleStageSerial,   b2ParticlePendingForceStage,			  0, 0, 0 },
+	{ "body viscous",		 b2_particleStagePerStrip, b2ParticleViscousBodyStage,			  b2_viscousParticle, 0, b2_particleStageNeedsBodyContacts },
+	{ "body viscous apply",	 b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  b2_viscousParticle, 0, b2_particleStageNeedsBodyContacts },
+	{ "viscous",			 b2_particleStageColored,  b2ParticleViscousStage,				  b2_viscousParticle, 0, b2_particleStageNeedsContacts },
+	{ "repulsive",			 b2_particleStageColored,  b2ParticleRepulsiveStage,			  b2_repulsiveParticle, 0, b2_particleStageNeedsContacts },
+	{ "powder",				 b2_particleStageColored,  b2ParticlePowderStage,				  b2_powderParticle, 0, b2_particleStageNeedsContacts },
+	{ "tensile clear",		 b2_particleStagePerStrip, b2ParticleTensileClearStage,			  b2_tensileParticle, 0, b2_particleStageNeedsContacts },
+	{ "tensile accumulate",	 b2_particleStageColored,  b2ParticleTensileAccumulateStage,	  b2_tensileParticle, 0, b2_particleStageNeedsContacts },
+	{ "tensile",			 b2_particleStageColored,  b2ParticleTensileStage,				  b2_tensileParticle, 0, b2_particleStageNeedsContacts },
+	{ "solid",				 b2_particleStageColored,  b2ParticleSolidStage,				  0, b2_solidParticleGroup, b2_particleStageNeedsContacts },
+	{ "color mixing",		 b2_particleStageColored,  b2ParticleColorMixingStage,			  b2_colorMixingParticle, 0, b2_particleStageNeedsContacts },
 	{ "gravity",			 b2_particleStagePerStrip, b2ParticleGravityStage,				  0, 0, 0 },
+	{ "static pressure 0",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage0,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 0 ) },
+	{ "static pressure 1",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage1,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 1 ) },
+	{ "static pressure 2",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage2,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 2 ) },
+	{ "static pressure 3",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage3,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 3 ) },
+	{ "static pressure 4",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage4,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 4 ) },
+	{ "static pressure 5",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage5,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 5 ) },
+	{ "static pressure 6",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage6,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 6 ) },
+	{ "static pressure 7",	 b2_particleStagePerStrip, b2ParticleStaticPressureStage7,		  b2_staticPressureParticle, 0, B2_SP_ITERATION( 7 ) },
+	{ "static pressure end", b2_particleStageSerial,   b2ParticleStaticPressureFinishStage,	  b2_staticPressureParticle, 0, 0 },
 	{ "pressure accumulate", b2_particleStagePerStrip, b2ParticlePressureAccumulateStage,	  0, 0, 0 },
 	{ "body pressure",		 b2_particleStagePerStrip, b2ParticlePressureBodyStage,			  0, 0, b2_particleStageNeedsBodyContacts },
 	{ "body pressure apply", b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  0, 0, b2_particleStageNeedsBodyContacts },
@@ -79,13 +130,24 @@ static const b2ParticleStage b2_particleStages[] = {
 	{ "body damping",		 b2_particleStagePerStrip, b2ParticleDampingBodyStage,			  0, 0, b2_particleStageNeedsBodyContacts },
 	{ "body damping apply",	 b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  0, 0, b2_particleStageNeedsBodyContacts },
 	{ "damping",			 b2_particleStageColored,  b2ParticleDampingStage,				  0, 0, b2_particleStageNeedsContacts },
+	{ "extra damping",		 b2_particleStagePerStrip, b2ParticleExtraDampingBodyStage,		  B2_PARTICLE_EXTRA_DAMPING_FLAGS, 0, b2_particleStageNeedsBodyContacts },
+	{ "extra damping apply", b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  B2_PARTICLE_EXTRA_DAMPING_FLAGS, 0, b2_particleStageNeedsBodyContacts },
+	{ "elastic",			 b2_particleStageSerial,   b2ParticleElasticStage,				  b2_elasticParticle, 0, 0 },
+	{ "spring",				 b2_particleStageSerial,   b2ParticleSpringStage,				  b2_springParticle, 0, 0 },
 	{ "limit velocity",		 b2_particleStagePerStrip, b2ParticleLimitVelocityStage,		  0, 0, 0 },
+	{ "rigid statistics",	 b2_particleStageSerial,   b2ParticleRigidStatisticsStage,		  0, b2_rigidParticleGroup, 0 },
+	{ "rigid damping",		 b2_particleStageSerial,   b2ParticleRigidDampingStage,			  0, b2_rigidParticleGroup, 0 },
+	{ "barrier",			 b2_particleStageSerial,   b2ParticleBarrierStage,				  b2_barrierParticle, 0, 0 },
 	{ "collision",			 b2_particleStagePerStrip, b2ParticleCollisionStage,			  0, 0, 0 },
 	{ "collision apply",	 b2_particleStageSerial,   b2ParticleApplyCollisionImpulsesStage, 0, 0, 0 },
+	{ "rigid prepare",		 b2_particleStageSerial,   b2ParticleRigidPrepareStage,			  0, b2_rigidParticleGroup, 0 },
+	{ "rigid",				 b2_particleStagePerStrip, b2ParticleRigidStage,				  0, b2_rigidParticleGroup, 0 },
 	{ "wall",				 b2_particleStagePerStrip, b2ParticleWallStage,					  b2_wallParticle, 0, 0 },
 	{ "integrate",			 b2_particleStagePerStrip, b2ParticleIntegrateStage,			  0, 0, 0 },
 };
 // clang-format on
+
+#undef B2_SP_ITERATION
 
 #define B2_PARTICLE_STAGE_COUNT B2_ARRAY_COUNT( b2_particleStages )
 
@@ -115,6 +177,27 @@ static bool b2IsParticleStageActive( const b2ParticleStage* stage, const b2Parti
 	if ( ( conditions & b2_particleStageNeedsBodyContacts ) && system->bodyContacts.count == 0 )
 	{
 		return false;
+	}
+
+	if ( ( conditions & b2_particleStageNeedsStrictContactCheck ) && system->def.strictContactCheck == false )
+	{
+		return false;
+	}
+
+	uint32_t staticPressureBits = ( conditions >> 8 ) & 0xFF;
+	if ( staticPressureBits != 0 )
+	{
+		int iteration = 0;
+		while ( ( staticPressureBits & 1 ) == 0 )
+		{
+			staticPressureBits >>= 1;
+			iteration += 1;
+		}
+
+		if ( iteration >= system->def.staticPressureIterations )
+		{
+			return false;
+		}
 	}
 
 	return true;

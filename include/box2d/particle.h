@@ -318,6 +318,57 @@ typedef struct b2ParticleBodyContact
 	float mass;
 } b2ParticleBodyContact;
 
+/// A connection between two particles, made for spring and barrier particles. As LiquidFun. Indices
+/// are remapped when particles are re-sorted, so they are valid until the next step or particle
+/// creation or destruction.
+typedef struct b2ParticlePair
+{
+	/// Particle indices, indexA < indexB.
+	int indexA, indexB;
+
+	/// The union of the particle flags.
+	uint32_t flags;
+
+	/// The strength of cohesion among the particles.
+	float strength;
+
+	/// The initial distance of the particles.
+	float distance;
+} b2ParticlePair;
+
+/// A connection between three particles, made for elastic particles. As LiquidFun. Indices are
+/// remapped when particles are re-sorted, so they are valid until the next step or particle creation
+/// or destruction.
+typedef struct b2ParticleTriad
+{
+	/// Particle indices, indexA < indexB < indexC.
+	int indexA, indexB, indexC;
+
+	/// The union of the particle flags.
+	uint32_t flags;
+
+	/// The strength of cohesion among the particles.
+	float strength;
+
+	/// Initial positions of the particles relative to their centroid.
+	b2Vec2 pa, pb, pc;
+
+	/// Initial values for the angles of the triangle.
+	float ka, kb, kc;
+
+	/// Twice the initial signed area of the triangle.
+	float s;
+} b2ParticleTriad;
+
+/// Prototype for particle overlap queries. Called for each particle found. Return false to terminate
+/// the query. The particle index is valid during the callback.
+typedef bool b2ParticleQueryFcn( int particleIndex, void* context );
+
+/// Prototype for particle ray casts, as b2CastResultFcn. The point is relative to the system origin.
+/// Return -1 to ignore the particle, 0 to terminate, the fraction to clip the ray to this particle or 1
+/// to continue without clipping.
+typedef float b2ParticleCastResultFcn( int particleIndex, b2Vec2 point, b2Vec2 normal, float fraction, void* context );
+
 /// Use this to initialize your particle system definition.
 B2_API b2ParticleSystemDef b2DefaultParticleSystemDef( void );
 
@@ -436,11 +487,19 @@ B2_API void b2ParticleSystem_ApplyLinearImpulseRange( b2ParticleSystemId systemI
 													  b2Vec2 impulse );
 
 /// Get the particle positions, relative to the system origin. Invalidated by a step and by
-/// particle creation or destruction.
-B2_API b2Vec2* b2ParticleSystem_GetPositions( b2ParticleSystemId systemId );
+/// particle creation or destruction. Use b2ParticleSystem_GetMutablePositions to modify positions.
+B2_API const b2Vec2* b2ParticleSystem_GetPositions( b2ParticleSystemId systemId );
 
 /// Get the particle velocities. Invalidated by a step and by particle creation or destruction.
-B2_API b2Vec2* b2ParticleSystem_GetVelocities( b2ParticleSystemId systemId );
+/// Use b2ParticleSystem_GetMutableVelocities to modify velocities.
+B2_API const b2Vec2* b2ParticleSystem_GetVelocities( b2ParticleSystemId systemId );
+
+/// Get the particle positions for modification. This invalidates cached group aggregates and the
+/// query index, so prefer b2ParticleSystem_GetPositions for reading.
+B2_API b2Vec2* b2ParticleSystem_GetMutablePositions( b2ParticleSystemId systemId );
+
+/// Get the particle velocities for modification. This invalidates cached group aggregates.
+B2_API b2Vec2* b2ParticleSystem_GetMutableVelocities( b2ParticleSystemId systemId );
 
 /// Get the particle colors. Allocates the color buffer on first use.
 B2_API b2ParticleColor* b2ParticleSystem_GetColors( b2ParticleSystemId systemId );
@@ -523,5 +582,197 @@ B2_API void b2ParticleGroup_ApplyForce( b2ParticleGroupId groupId, b2Vec2 force 
 
 /// Distribute a linear impulse over the particles of the group.
 B2_API void b2ParticleGroup_ApplyLinearImpulse( b2ParticleGroupId groupId, b2Vec2 impulse );
+
+/// Set the elastic strength.
+B2_API void b2ParticleSystem_SetElasticStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the elastic strength.
+B2_API float b2ParticleSystem_GetElasticStrength( b2ParticleSystemId systemId );
+
+/// Set the spring strength.
+B2_API void b2ParticleSystem_SetSpringStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the spring strength.
+B2_API float b2ParticleSystem_GetSpringStrength( b2ParticleSystemId systemId );
+
+/// Set the viscous strength.
+B2_API void b2ParticleSystem_SetViscousStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the viscous strength.
+B2_API float b2ParticleSystem_GetViscousStrength( b2ParticleSystemId systemId );
+
+/// Set the surface tension pressure strength.
+B2_API void b2ParticleSystem_SetSurfaceTensionPressureStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the surface tension pressure strength.
+B2_API float b2ParticleSystem_GetSurfaceTensionPressureStrength( b2ParticleSystemId systemId );
+
+/// Set the surface tension normal strength.
+B2_API void b2ParticleSystem_SetSurfaceTensionNormalStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the surface tension normal strength.
+B2_API float b2ParticleSystem_GetSurfaceTensionNormalStrength( b2ParticleSystemId systemId );
+
+/// Set the repulsive strength.
+B2_API void b2ParticleSystem_SetRepulsiveStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the repulsive strength.
+B2_API float b2ParticleSystem_GetRepulsiveStrength( b2ParticleSystemId systemId );
+
+/// Set the powder strength.
+B2_API void b2ParticleSystem_SetPowderStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the powder strength.
+B2_API float b2ParticleSystem_GetPowderStrength( b2ParticleSystemId systemId );
+
+/// Set the ejection strength.
+B2_API void b2ParticleSystem_SetEjectionStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the ejection strength.
+B2_API float b2ParticleSystem_GetEjectionStrength( b2ParticleSystemId systemId );
+
+/// Set the static pressure strength.
+B2_API void b2ParticleSystem_SetStaticPressureStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the static pressure strength.
+B2_API float b2ParticleSystem_GetStaticPressureStrength( b2ParticleSystemId systemId );
+
+/// Set the static pressure relaxation.
+B2_API void b2ParticleSystem_SetStaticPressureRelaxation( b2ParticleSystemId systemId, float relaxation );
+
+/// Get the static pressure relaxation.
+B2_API float b2ParticleSystem_GetStaticPressureRelaxation( b2ParticleSystemId systemId );
+
+/// Set the number of static pressure iterations.
+B2_API void b2ParticleSystem_SetStaticPressureIterations( b2ParticleSystemId systemId, int iterations );
+
+/// Get the number of static pressure iterations.
+B2_API int b2ParticleSystem_GetStaticPressureIterations( b2ParticleSystemId systemId );
+
+/// Set the color mixing strength.
+B2_API void b2ParticleSystem_SetColorMixingStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the color mixing strength.
+B2_API float b2ParticleSystem_GetColorMixingStrength( b2ParticleSystemId systemId );
+
+/// Enable or disable strict particle versus shape contact checks.
+B2_API void b2ParticleSystem_SetStrictContactCheck( b2ParticleSystemId systemId, bool enabled );
+
+/// Are strict particle versus shape contact checks enabled?
+B2_API bool b2ParticleSystem_GetStrictContactCheck( b2ParticleSystemId systemId );
+
+/// Destroy the oldest particle when a particle is created in a full system.
+B2_API void b2ParticleSystem_SetDestructionByAge( b2ParticleSystemId systemId, bool enabled );
+
+/// Is destruction by age enabled?
+B2_API bool b2ParticleSystem_GetDestructionByAge( b2ParticleSystemId systemId );
+
+/// Get the union of all particle flags. This may include flags of particles that were changed or
+/// destroyed since the last step.
+B2_API uint32_t b2ParticleSystem_GetAllParticleFlags( b2ParticleSystemId systemId );
+
+/// Get the union of all group flags. This may include flags of groups that were changed or destroyed
+/// since the last step.
+B2_API uint32_t b2ParticleSystem_GetAllGroupFlags( b2ParticleSystemId systemId );
+
+/// Get the position of a particle, relative to the system origin.
+B2_API b2Vec2 b2ParticleSystem_GetParticlePosition( b2ParticleSystemId systemId, int index );
+
+/// Set the position of a particle, relative to the system origin.
+B2_API void b2ParticleSystem_SetParticlePosition( b2ParticleSystemId systemId, int index, b2Vec2 position );
+
+/// Get the velocity of a particle.
+B2_API b2Vec2 b2ParticleSystem_GetParticleVelocity( b2ParticleSystemId systemId, int index );
+
+/// Set the velocity of a particle.
+B2_API void b2ParticleSystem_SetParticleVelocity( b2ParticleSystemId systemId, int index, b2Vec2 velocity );
+
+/// Set the lifetime of a particle in seconds, relative to the current time. A value <= 0 makes the
+/// lifetime infinite.
+B2_API void b2ParticleSystem_SetParticleLifetime( b2ParticleSystemId systemId, int index, float lifetime );
+
+/// Get the remaining lifetime of a particle in seconds. A value <= 0 means the lifetime is infinite.
+B2_API float b2ParticleSystem_GetParticleLifetime( b2ParticleSystemId systemId, int index );
+
+/// Get the expiration times of the particles, in units of the lifetime granularity. Positive values
+/// are the times at which the particles expire, values <= 0 indicate an infinite lifetime (more negative
+/// values are newer particles). Enables lifetime tracking. Invalidated like the other buffers.
+B2_API const int* b2ParticleSystem_GetExpirationTimes( b2ParticleSystemId systemId );
+
+/// Convert an expiration time to a lifetime in seconds relative to the current time.
+B2_API float b2ParticleSystem_ExpirationTimeToLifetime( b2ParticleSystemId systemId, int expirationTime );
+
+/// Destroy the oldest particle, preferring particles with a finite lifetime. The index 0 destroys the
+/// oldest, 1 the second oldest, and so on. As LiquidFun DestroyOldestParticle.
+B2_API void b2ParticleSystem_DestroyOldestParticle( b2ParticleSystemId systemId, int index );
+
+/// Destroy the particles whose centers are inside a shape. The shape is relative to the system origin.
+/// Returns the number of particles destroyed. The particles are removed in the next step.
+B2_API int b2ParticleSystem_DestroyParticlesInShape( b2ParticleSystemId systemId, const b2ShapeProxy* shape,
+													 b2Transform transform );
+
+/// Get a handle for a particle, which stays valid when particles are re-sorted. The handle is
+/// allocated on first use. Use b2ParticleSystem_GetParticleIndex to find the current particle index.
+B2_API int b2ParticleSystem_GetParticleHandle( b2ParticleSystemId systemId, int index );
+
+/// Get the current index of the particle referenced by a handle. Returns B2_NULL_INDEX if the
+/// particle was destroyed.
+B2_API int b2ParticleSystem_GetParticleIndex( b2ParticleSystemId systemId, int handle );
+
+/// Release a handle. Handles are not reused until they are released, even if the particle was destroyed.
+B2_API void b2ParticleSystem_ReleaseParticleHandle( b2ParticleSystemId systemId, int handle );
+
+/// Query the particles with centers inside a box relative to the system origin.
+B2_API void b2ParticleSystem_OverlapAABB( b2ParticleSystemId systemId, b2AABB aabb, b2ParticleQueryFcn* fcn,
+										  void* context );
+
+/// Query the particles with centers inside a shape. The shape is relative to the system origin. Add the
+/// particle radius to the shape radius to find the particles that touch the shape.
+B2_API void b2ParticleSystem_OverlapShape( b2ParticleSystemId systemId, const b2ShapeProxy* shape,
+										   b2Transform transform, b2ParticleQueryFcn* fcn, void* context );
+
+/// Cast a ray against the particles, as LiquidFun RayCast. The origin is relative to the system
+/// origin. As LiquidFun, the particles are hit as discs with a radius of one particle diameter.
+B2_API void b2ParticleSystem_CastRay( b2ParticleSystemId systemId, b2Vec2 origin, b2Vec2 translation,
+									  b2ParticleCastResultFcn* fcn, void* context );
+
+/// Compute the kinetic energy that can be lost by damping force, as LiquidFun.
+B2_API float b2ParticleSystem_ComputeCollisionEnergy( b2ParticleSystemId systemId );
+
+/// Get the pairs of spring and barrier particles.
+B2_API const b2ParticlePair* b2ParticleSystem_GetPairs( b2ParticleSystemId systemId );
+
+/// Get the number of pairs.
+B2_API int b2ParticleSystem_GetPairCount( b2ParticleSystemId systemId );
+
+/// Get the triads of elastic particles.
+B2_API const b2ParticleTriad* b2ParticleSystem_GetTriads( b2ParticleSystemId systemId );
+
+/// Get the number of triads.
+B2_API int b2ParticleSystem_GetTriadCount( b2ParticleSystemId systemId );
+
+/// Get the number of particle groups.
+B2_API int b2ParticleSystem_GetParticleGroupCount( b2ParticleSystemId systemId );
+
+/// Get the particle groups. Returns the number of group ids written, at most capacity.
+B2_API int b2ParticleSystem_GetParticleGroups( b2ParticleSystemId systemId, b2ParticleGroupId* groupIds, int capacity );
+
+/// Join two groups. The particles of groupB move to groupA and pairs and triads are created between the
+/// two groups as LiquidFun. groupB is destroyed.
+B2_API void b2JoinParticleGroups( b2ParticleGroupId groupIdA, b2ParticleGroupId groupIdB );
+
+/// Split a group into its connected components, as LiquidFun SplitParticleGroup. The largest component
+/// stays in the group, the others move to new groups with the same flags and user data.
+B2_API void b2SplitParticleGroup( b2ParticleGroupId groupId );
+
+/// Destroy the particles of a group. The group is destroyed with its last particle unless it has the
+/// flag b2_particleGroupCanBeEmpty. The particles are removed in the next step.
+B2_API void b2ParticleGroup_DestroyParticles( b2ParticleGroupId groupId );
+
+/// Get the union of the particle flags of the group.
+B2_API uint32_t b2ParticleGroup_GetAllParticleFlags( b2ParticleGroupId groupId );
+
+/// Get the velocity of the group at a point relative to the system origin.
+B2_API b2Vec2 b2ParticleGroup_GetLinearVelocityFromPoint( b2ParticleGroupId groupId, b2Vec2 point );
 
 /**@}*/

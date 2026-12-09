@@ -7,6 +7,7 @@
 #include "physics_world.h"
 
 #include "box2d/box2d.h"
+#include "box2d/constants.h"
 #include "box2d/collision.h"
 #include "box2d/particle.h"
 
@@ -80,7 +81,7 @@ void b2DestroyParticleGroupInternal( b2World* world, b2ParticleSystem* system, b
 }
 
 // Is the local point inside the convex region of the group definition? As LiquidFun TestPoint.
-static bool b2TestPointInProxy( const b2ShapeProxy* proxy, const b2Polygon* polygon, b2Vec2 point )
+bool b2TestPointInProxy( const b2ShapeProxy* proxy, const b2Polygon* polygon, b2Vec2 point )
 {
 	if ( proxy->count == 1 )
 	{
@@ -113,6 +114,24 @@ static bool b2TestPointInProxy( const b2ShapeProxy* proxy, const b2Polygon* poly
 	return true;
 }
 
+// The polygon of a proxy with three or more points. Empty for circles and capsules.
+b2Polygon b2MakeProxyPolygon( const b2ShapeProxy* proxy )
+{
+	b2Polygon polygon = { 0 };
+	if ( proxy->count >= 3 )
+	{
+		b2Hull hull = b2ComputeHull( proxy->points, proxy->count );
+		if ( hull.count == 0 )
+		{
+			B2_ASSERT( false );
+			return polygon;
+		}
+
+		polygon = b2MakePolygon( &hull, proxy->radius );
+	}
+	return polygon;
+}
+
 // As LiquidFun CreateParticleForGroup
 static void b2CreateParticleForGroup( b2World* world, b2ParticleSystem* system, const b2ParticleGroupDef* def,
 									  b2Transform transform, b2Vec2 localPoint, int groupIndex )
@@ -133,18 +152,10 @@ static void b2FillProxyForGroup( b2World* world, b2ParticleSystem* system, const
 								 b2Transform transform, int groupIndex )
 {
 	const b2ShapeProxy* proxy = &def->shape;
-
-	b2Polygon polygon = { 0 };
-	if ( proxy->count >= 3 )
+	b2Polygon polygon = b2MakeProxyPolygon( proxy );
+	if ( proxy->count >= 3 && polygon.count == 0 )
 	{
-		b2Hull hull = b2ComputeHull( proxy->points, proxy->count );
-		if ( hull.count == 0 )
-		{
-			B2_ASSERT( false );
-			return;
-		}
-
-		polygon = b2MakePolygon( &hull, proxy->radius );
+		return;
 	}
 
 	float stride = def->stride;
@@ -154,6 +165,15 @@ static void b2FillProxyForGroup( b2World* world, b2ParticleSystem* system, const
 	}
 
 	b2AABB aabb = b2MakeAABB( proxy->points, proxy->count, proxy->radius );
+	if ( proxy->count >= 3 && proxy->radius == 0.0f )
+	{
+		// As the LiquidFun polygon AABB, which includes the polygon skin b2_polygonRadius. This adds the
+		// lattice points on the upper boundary of the polygon.
+		float skin = 2.0f * B2_LINEAR_SLOP;
+		aabb.lowerBound = b2Sub( aabb.lowerBound, (b2Vec2){ skin, skin } );
+		aabb.upperBound = b2Add( aabb.upperBound, (b2Vec2){ skin, skin } );
+	}
+
 	for ( float y = floorf( aabb.lowerBound.y / stride ) * stride; y < aabb.upperBound.y; y += stride )
 	{
 		for ( float x = floorf( aabb.lowerBound.x / stride ) * stride; x < aabb.upperBound.x; x += stride )
@@ -167,6 +187,119 @@ static void b2FillProxyForGroup( b2World* world, b2ParticleSystem* system, const
 	}
 }
 
+// Allocate a group without particles, as LiquidFun CreateParticleGroup with an empty definition
+static b2ParticleGroup* b2AllocParticleGroup( b2World* world, b2ParticleSystem* system, float strength, void* userData,
+											  b2Transform transform )
+{
+	int groupIndex = b2AllocId( &world->particleGroupIdPool );
+	if ( groupIndex == world->particleGroups.count )
+	{
+		b2Array_Push( world->particleGroups, (b2ParticleGroup){ 0 } );
+	}
+	else
+	{
+		B2_ASSERT( world->particleGroups.data[groupIndex].id == B2_NULL_INDEX );
+	}
+
+	b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupIndex );
+	uint16_t generation = group->generation;
+	*group = (b2ParticleGroup){ 0 };
+	group->id = groupIndex;
+	group->generation = generation + 1;
+	group->systemId = system->id;
+	group->localIndex = system->groupIds.count;
+	group->strength = strength;
+	group->userData = userData;
+	group->transform = transform;
+	group->stamp = -1;
+	b2Array_Push( system->groupIds, groupIndex );
+	return group;
+}
+
+// Collect the particles of the given groups in index order. Returns the count. The caller frees the
+// array with b2StackFree.
+static int* b2CollectGroupParticles( b2World* world, b2ParticleSystem* system, int groupA, int groupB, int* countOut )
+{
+	int count = system->count;
+	int* indices = b2StackAlloc( &world->stack, b2MaxInt( 1, count ) * (int)sizeof( int ), "group particles" );
+	const int* groupIndices = system->buffers.groupIndices;
+	int n = 0;
+	for ( int i = 0; i < count; ++i )
+	{
+		int g = groupIndices[i];
+		if ( g != B2_NULL_INDEX && ( g == groupA || g == groupB ) )
+		{
+			indices[n++] = i;
+		}
+	}
+	*countOut = n;
+	return indices;
+}
+
+// Create pairs and triads among the particles of one group (filter all) or between two groups
+// (filter join), as LiquidFun UpdateContacts( true ) followed by UpdatePairsAndTriads.
+static void b2ConnectGroupParticles( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter,
+									 int groupB )
+{
+	int groupA = filter.groupIndex;
+	int count = 0;
+	int* indices = b2CollectGroupParticles( world, system, groupA, groupB, &count );
+
+	uint32_t setFlags = 0;
+	for ( int k = 0; k < count; ++k )
+	{
+		setFlags |= system->buffers.flags[indices[k]];
+	}
+
+	if ( setFlags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS ) )
+	{
+		// Only pairs need the contacts
+		b2Array( b2ParticleContact ) contacts = { 0 };
+		if ( setFlags & B2_PARTICLE_PAIR_FLAGS )
+		{
+			b2FindParticleContactsInSet( world, system, indices, count, &contacts );
+		}
+
+		b2UpdatePairsAndTriads( world, system, filter, groupB, contacts.data, contacts.count );
+		b2Array_Destroy( contacts );
+	}
+
+	b2StackFree( &world->stack, indices );
+}
+
+// As LiquidFun JoinParticleGroups. The particles of group B move to group A, which keeps its index
+// set semantics: no particles are moved in the buffers.
+static void b2JoinParticleGroupsInternal( b2World* world, b2ParticleSystem* system, b2ParticleGroup* groupA,
+										  b2ParticleGroup* groupB )
+{
+	B2_ASSERT( groupA != groupB );
+
+	// Create pairs and triads connecting groupA and groupB.
+	b2ParticleConnectionFilter filter = { b2_particleConnectJoin, groupA->id };
+	b2ConnectGroupParticles( world, system, filter, groupB->id );
+
+	int count = system->count;
+	int* groupIndices = system->buffers.groupIndices;
+	int idA = groupA->id;
+	int idB = groupB->id;
+	for ( int i = 0; i < count; i++ )
+	{
+		if ( groupIndices[i] == idB )
+		{
+			groupIndices[i] = idA;
+		}
+	}
+
+	groupA->count += groupB->count;
+	groupB->count = 0;
+
+	uint32_t groupFlags = groupA->groupFlags | groupB->groupFlags;
+	b2SetGroupFlagsInternal( system, groupA, groupFlags );
+	b2SetGroupFlagsInternal( system, groupB, 0 );
+	b2DestroyParticleGroupInternal( world, system, groupB );
+	system->stamp += 1;
+}
+
 b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2ParticleGroupDef* def )
 {
 	B2_CHECK_DEF( def );
@@ -177,6 +310,7 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 	B2_CHECK_INPUT_RETURN( def->stride >= 0.0f, b2_nullParticleGroupId );
 	B2_CHECK_INPUT_RETURN( def->positionCount >= 0, b2_nullParticleGroupId );
 	B2_CHECK_INPUT_RETURN( def->positionCount == 0 || def->positions != NULL, b2_nullParticleGroupId );
+	B2_CHECK_INPUT_RETURN( ( def->groupFlags & b2_particleGroupInternalMask ) == 0, b2_nullParticleGroupId );
 
 	B2_ASSERT( b2ParticleSystem_IsValid( systemId ) );
 	b2World* world = b2GetWorldLocked( systemId.world0 );
@@ -187,41 +321,21 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 
 	b2ParticleSystem* system = b2Array_Get( world->particleSystems, systemId.index1 - 1 );
 
-	int groupIndex;
+	int existingIndex = B2_NULL_INDEX;
 	if ( B2_IS_NON_NULL( def->groupId ) )
 	{
-		// Join an existing group. With index set groups this is just membership.
-		b2ParticleGroup* group = b2GetParticleGroupFromId( def->groupId );
-		B2_ASSERT( group->systemId == system->id );
-		groupIndex = group->id;
-	}
-	else
-	{
-		groupIndex = b2AllocId( &world->particleGroupIdPool );
-		if ( groupIndex == world->particleGroups.count )
-		{
-			b2Array_Push( world->particleGroups, (b2ParticleGroup){ 0 } );
-		}
-		else
-		{
-			B2_ASSERT( world->particleGroups.data[groupIndex].id == B2_NULL_INDEX );
-		}
-
-		b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupIndex );
-		uint16_t generation = group->generation;
-		*group = (b2ParticleGroup){ 0 };
-		group->id = groupIndex;
-		group->generation = generation + 1;
-		group->systemId = system->id;
-		group->localIndex = system->groupIds.count;
-		group->strength = def->strength;
-		group->userData = def->userData;
-		group->transform = (b2Transform){ def->position, def->rotation };
-		group->stamp = -1;
-		b2Array_Push( system->groupIds, groupIndex );
+		b2ParticleGroup* existing = b2GetParticleGroupFromId( def->groupId );
+		B2_ASSERT( existing->systemId == system->id );
+		existingIndex = existing->id;
 	}
 
+	// As LiquidFun CreateParticleGroup. The group is allocated first and protected from destruction while
+	// its particles are created, because the system may destroy old particles when it is full.
 	b2Transform transform = { def->position, def->rotation };
+	b2ParticleGroup* group = b2AllocParticleGroup( world, system, def->strength, def->userData, transform );
+	group->groupFlags = b2_particleGroupBeingCreated;
+	int groupIndex = group->id;
+
 	if ( def->shape.count > 0 )
 	{
 		b2FillProxyForGroup( world, system, def, transform, groupIndex );
@@ -232,9 +346,23 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 		b2CreateParticleForGroup( world, system, def, transform, def->positions[i], groupIndex );
 	}
 
-	b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupIndex );
-	b2SetGroupFlagsInternal( system, group, group->groupFlags | def->groupFlags );
+	group = b2Array_Get( world->particleGroups, groupIndex );
+	b2SetGroupFlagsInternal( system, group, def->groupFlags );
+
+	// Create pairs and triads between particles in the group.
+	b2ParticleConnectionFilter filter = { b2_particleConnectAll, groupIndex };
+	b2ConnectGroupParticles( world, system, filter, B2_NULL_INDEX );
 	system->stamp += 1;
+
+	// The existing group may have been destroyed with its last particle if the system was full
+	if ( existingIndex != B2_NULL_INDEX && b2ParticleGroup_IsValid( def->groupId ) )
+	{
+		b2ParticleGroup* existing = b2Array_Get( world->particleGroups, existingIndex );
+		group = b2Array_Get( world->particleGroups, groupIndex );
+		b2JoinParticleGroupsInternal( world, system, existing, group );
+		group = existing;
+		groupIndex = existingIndex;
+	}
 
 	return (b2ParticleGroupId){ groupIndex + 1, world->worldId, group->generation };
 }
@@ -291,8 +419,14 @@ uint32_t b2ParticleGroup_GetFlags( b2ParticleGroupId groupId )
 void b2ParticleGroup_SetFlags( b2ParticleGroupId groupId, uint32_t flags )
 {
 	B2_CHECK_INPUT( ( flags & b2_particleGroupInternalMask ) == 0 );
-	b2ParticleGroup* group = b2GetParticleGroupFromId( groupId );
-	b2World* world = b2GetWorld( groupId.world0 );
+	B2_ASSERT( b2ParticleGroup_IsValid( groupId ) );
+	b2World* world = b2GetWorldLocked( groupId.world0 );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupId.index1 - 1 );
 	b2ParticleSystem* system = b2GetGroupSystem( world, group );
 	flags |= group->groupFlags & b2_particleGroupInternalMask;
 	b2SetGroupFlagsInternal( system, group, flags );
@@ -312,7 +446,7 @@ void* b2ParticleGroup_GetUserData( b2ParticleGroupId groupId )
 
 // Compute the aggregates of all groups of a system in one ordered pass over the particles, as
 // LiquidFun UpdateStatistics. Cached until the particle state changes.
-static void b2UpdateGroupStatistics( b2World* world, b2ParticleSystem* system )
+void b2UpdateGroupStatistics( b2World* world, b2ParticleSystem* system )
 {
 	int groupCount = system->groupIds.count;
 	if ( groupCount == 0 )
@@ -518,4 +652,231 @@ void b2ParticleGroup_ApplyLinearImpulse( b2ParticleGroupId groupId, b2Vec2 impul
 	}
 
 	system->stamp += 1;
+}
+
+// M2: join, split and other LiquidFun group functions
+
+void b2JoinParticleGroups( b2ParticleGroupId groupIdA, b2ParticleGroupId groupIdB )
+{
+	B2_ASSERT( b2ParticleGroup_IsValid( groupIdA ) && b2ParticleGroup_IsValid( groupIdB ) );
+	b2World* world = b2GetWorldLocked( groupIdA.world0 );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	b2ParticleGroup* groupA = b2Array_Get( world->particleGroups, groupIdA.index1 - 1 );
+	b2ParticleGroup* groupB = b2Array_Get( world->particleGroups, groupIdB.index1 - 1 );
+	B2_CHECK_INPUT( groupA != groupB );
+	B2_CHECK_INPUT( groupA->systemId == groupB->systemId );
+	b2ParticleSystem* system = b2GetGroupSystem( world, groupA );
+	b2JoinParticleGroupsInternal( world, system, groupA, groupB );
+}
+
+// As LiquidFun MergeParticleLists: insert list b between index 0 and 1 of list a
+static void b2MergeParticleLists( int* lists, int* nexts, int* counts, int listA, int listB )
+{
+	B2_ASSERT( listA != listB );
+	for ( int b = listB;; )
+	{
+		lists[b] = listA;
+		int nextB = nexts[b];
+		if ( nextB != B2_NULL_INDEX )
+		{
+			b = nextB;
+		}
+		else
+		{
+			nexts[b] = nexts[listA];
+			break;
+		}
+	}
+
+	nexts[listA] = listB;
+	counts[listA] += counts[listB];
+	counts[listB] = 0;
+}
+
+// As LiquidFun SplitParticleGroup. The connected components are found with the LiquidFun list merging
+// over the contacts of the group. Instead of cloning particles into new groups, the particles of each
+// component are moved to the new group, so particle indices, pairs, triads and handles are unchanged.
+void b2SplitParticleGroup( b2ParticleGroupId groupId )
+{
+	B2_ASSERT( b2ParticleGroup_IsValid( groupId ) );
+	b2World* world = b2GetWorldLocked( groupId.world0 );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	int groupIndex = groupId.index1 - 1;
+	b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupIndex );
+	b2ParticleSystem* system = b2GetGroupSystem( world, group );
+
+	int particleCount = 0;
+	int* indices = b2CollectGroupParticles( world, system, groupIndex, B2_NULL_INDEX, &particleCount );
+	if ( particleCount == 0 )
+	{
+		b2StackFree( &world->stack, indices );
+		return;
+	}
+
+	b2Array( b2ParticleContact ) contacts = { 0 };
+	b2FindParticleContactsInSet( world, system, indices, particleCount, &contacts );
+
+	// We create several linked lists. Each list represents a set of connected particles. Nodes are
+	// local indices into indices.
+	int* lists = b2StackAlloc( &world->stack, particleCount * (int)sizeof( int ), "split lists" );
+	int* nexts = b2StackAlloc( &world->stack, particleCount * (int)sizeof( int ), "split nexts" );
+	int* counts = b2StackAlloc( &world->stack, particleCount * (int)sizeof( int ), "split counts" );
+	int* localIndices = b2StackAlloc( &world->stack, system->count * (int)sizeof( int ), "split map" );
+
+	// As LiquidFun InitializeParticleLists
+	for ( int i = 0; i < particleCount; i++ )
+	{
+		lists[i] = i;
+		nexts[i] = B2_NULL_INDEX;
+		counts[i] = 1;
+		localIndices[indices[i]] = i;
+	}
+
+	// As LiquidFun MergeParticleListsInContact
+	for ( int k = 0; k < contacts.count; k++ )
+	{
+		const b2ParticleContact* contact = contacts.data + k;
+		int listA = lists[localIndices[contact->indexA]];
+		int listB = lists[localIndices[contact->indexB]];
+		if ( listA == listB )
+		{
+			continue;
+		}
+
+		// To minimize the cost of insertion, make sure listA is longer than listB.
+		if ( counts[listA] < counts[listB] )
+		{
+			int t = listA;
+			listA = listB;
+			listB = t;
+		}
+
+		b2MergeParticleLists( lists, nexts, counts, listA, listB );
+	}
+
+	// As LiquidFun FindLongestParticleList
+	int survivingList = 0;
+	for ( int i = 0; i < particleCount; i++ )
+	{
+		if ( counts[survivingList] < counts[i] )
+		{
+			survivingList = i;
+		}
+	}
+
+	// As LiquidFun MergeZombieParticleListNodes: zombies stay in the group
+	const uint32_t* flags = system->buffers.flags;
+	for ( int i = 0; i < particleCount; i++ )
+	{
+		if ( i != survivingList && ( flags[indices[i]] & b2_zombieParticle ) )
+		{
+			B2_ASSERT( lists[i] == i && counts[i] == 1 );
+			lists[i] = survivingList;
+			nexts[i] = nexts[survivingList];
+			nexts[survivingList] = i;
+			counts[survivingList] += 1;
+			counts[i] = 0;
+		}
+	}
+
+	// As LiquidFun CreateParticleGroupsFromParticleList
+	uint32_t newGroupFlags = group->groupFlags & ~(uint32_t)b2_particleGroupInternalMask;
+	void* userData = group->userData;
+	bool splitOff = false;
+	for ( int i = 0; i < particleCount; i++ )
+	{
+		if ( counts[i] == 0 || i == survivingList )
+		{
+			continue;
+		}
+
+		B2_ASSERT( lists[i] == i );
+		b2ParticleGroup* newGroup = b2AllocParticleGroup( world, system, 1.0f, userData, b2Transform_identity );
+		int newIndex = newGroup->id;
+		int* groupIndices = system->buffers.groupIndices;
+		for ( int node = i; node != B2_NULL_INDEX; node = nexts[node] )
+		{
+			groupIndices[indices[node]] = newIndex;
+		}
+
+		newGroup->count = counts[i];
+		b2SetGroupFlagsInternal( system, newGroup, newGroupFlags );
+
+		group = b2Array_Get( world->particleGroups, groupIndex );
+		group->count -= counts[i];
+		splitOff = true;
+	}
+
+	group = b2Array_Get( world->particleGroups, groupIndex );
+	if ( splitOff && ( group->groupFlags & b2_solidParticleGroup ) )
+	{
+		// LiquidFun leaves zombie clones in the group, which schedules a depth update
+		b2SetGroupFlagsInternal( system, group, group->groupFlags | b2_particleGroupNeedsUpdateDepth );
+	}
+
+	b2StackFree( &world->stack, localIndices );
+	b2StackFree( &world->stack, counts );
+	b2StackFree( &world->stack, nexts );
+	b2StackFree( &world->stack, lists );
+	b2Array_Destroy( contacts );
+	b2StackFree( &world->stack, indices );
+	system->stamp += 1;
+}
+
+// As LiquidFun b2ParticleGroup::DestroyParticles
+void b2ParticleGroup_DestroyParticles( b2ParticleGroupId groupId )
+{
+	B2_ASSERT( b2ParticleGroup_IsValid( groupId ) );
+	b2World* world = b2GetWorldLocked( groupId.world0 );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	b2ParticleGroup* group = b2Array_Get( world->particleGroups, groupId.index1 - 1 );
+	b2ParticleSystem* system = b2GetGroupSystem( world, group );
+	int count = system->count;
+	const int* groupIndices = system->buffers.groupIndices;
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( groupIndices[i] == group->id )
+		{
+			b2SetParticleFlagsInternal( system, i, system->buffers.flags[i] | b2_zombieParticle );
+		}
+	}
+}
+
+// As LiquidFun b2ParticleGroup::GetAllParticleFlags
+uint32_t b2ParticleGroup_GetAllParticleFlags( b2ParticleGroupId groupId )
+{
+	b2ParticleGroup* group = b2GetParticleGroupFromId( groupId );
+	b2World* world = b2GetWorld( groupId.world0 );
+	b2ParticleSystem* system = b2GetGroupSystem( world, group );
+	uint32_t flags = 0;
+	int count = system->count;
+	const int* groupIndices = system->buffers.groupIndices;
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( groupIndices[i] == group->id )
+		{
+			flags |= system->buffers.flags[i];
+		}
+	}
+	return flags;
+}
+
+// As LiquidFun b2ParticleGroup::GetLinearVelocityFromWorldPoint
+b2Vec2 b2ParticleGroup_GetLinearVelocityFromPoint( b2ParticleGroupId groupId, b2Vec2 point )
+{
+	B2_CHECK_INPUT_RETURN( b2IsValidVec2( point ), b2Vec2_zero );
+	b2ParticleGroup* group = b2GetGroupWithStatistics( groupId );
+	return b2Add( group->linearVelocity, b2CrossSV( group->angularVelocity, b2Sub( point, group->center ) ) );
 }

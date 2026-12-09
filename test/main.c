@@ -40,6 +40,7 @@ extern int LargeWorldTest( void );
 extern int MathTest( void );
 extern int MoverTest( void );
 extern int ParticleTest( void );
+extern int ParticleFeatureTest( void );
 extern int RecordingTest( void );
 extern int RecordingOutlinerTest( void );
 extern int RecordingKeyframeTest( void );
@@ -122,6 +123,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( MathTest );
 	MAYBE_RUN_TEST( MoverTest );
 	MAYBE_RUN_TEST( ParticleTest );
+	MAYBE_RUN_TEST( ParticleFeatureTest );
 	MAYBE_RUN_TEST( RecordingKeyframeTest );
 	MAYBE_RUN_TEST( RecordingOutlinerTest );
 	MAYBE_RUN_TEST( RecordingQueryScrubTest );
