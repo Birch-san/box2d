@@ -200,6 +200,85 @@ static int ParticleLifecycleTest( void )
 	return 0;
 }
 
+// The sort permutes every per particle buffer consistently: user data, colors, flags and groups stay
+// attached to their particle.
+static int ParticlePermutationTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 2.0f, 4.0f );
+	b2ParticleSystemId systemId = CreateSystem( worldId, 0.05f );
+
+	b2ParticleGroupId groupId = CreateBlock( systemId, (b2Vec2){ 1.0f, 1.0f }, 0.5f, 0.5f );
+
+	TestRandom random = { 99 };
+	int singleCount = 1000;
+	for ( int i = 0; i < singleCount; ++i )
+	{
+		b2ParticleDef particleDef = b2DefaultParticleDef();
+		particleDef.position = (b2Vec2){ RandomFloat( &random, -1.9f, 0.0f ), RandomFloat( &random, 0.1f, 3.0f ) };
+		particleDef.velocity = (b2Vec2){ RandomFloat( &random, -1.0f, 1.0f ), RandomFloat( &random, -1.0f, 1.0f ) };
+		particleDef.color = (b2ParticleColor){ (uint8_t)( i & 0xFF ), (uint8_t)( i >> 8 ), 7, 255 };
+		particleDef.userData = (void*)(intptr_t)( i + 1 );
+		particleDef.flags = ( i % 3 == 0 ) ? b2_viscousParticle : b2_waterParticle;
+		b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	}
+
+	int groupCount = b2ParticleGroup_GetParticleCount( groupId );
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	ENSURE( count == singleCount + groupCount );
+
+	// Destroy a few to exercise compaction
+	for ( int i = 0; i < count; i += 17 )
+	{
+		void* userData = b2ParticleSystem_GetParticleUserData( systemId )[i];
+		if ( userData != NULL )
+		{
+			b2ParticleSystem_DestroyParticle( systemId, i );
+		}
+	}
+
+	for ( int step = 0; step < 60; ++step )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	}
+
+	count = b2ParticleSystem_GetParticleCount( systemId );
+	void** userData = b2ParticleSystem_GetParticleUserData( systemId );
+	const b2ParticleColor* colors = b2ParticleSystem_GetColors( systemId );
+	const uint32_t* flags = b2ParticleSystem_GetFlags( systemId );
+	const int* groupIndices = b2ParticleSystem_GetGroupIndices( systemId );
+
+	char* seen = calloc( singleCount + 1, 1 );
+	int groupSeen = 0;
+	for ( int i = 0; i < count; ++i )
+	{
+		int id = (int)(intptr_t)userData[i];
+		if ( id == 0 )
+		{
+			ENSURE( groupIndices[i] == groupId.index1 - 1 );
+			ENSURE( colors[i].a == 0 );
+			groupSeen += 1;
+			continue;
+		}
+
+		int k = id - 1;
+		ENSURE( 0 <= k && k < singleCount );
+		ENSURE( seen[id] == 0 );
+		seen[id] = 1;
+		ENSURE( colors[i].r == ( k & 0xFF ) && colors[i].g == ( k >> 8 ) && colors[i].b == 7 );
+		uint32_t expectedFlags = ( k % 3 == 0 ) ? (uint32_t)b2_viscousParticle : 0u;
+		ENSURE( flags[i] == expectedFlags );
+		ENSURE( groupIndices[i] == B2_NULL_INDEX );
+	}
+
+	free( seen );
+	ENSURE( groupSeen == b2ParticleGroup_GetParticleCount( groupId ) );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
 typedef struct PoolStats
 {
 	bool finite;
@@ -482,8 +561,24 @@ static int ParticleTunnelTest( void )
 	return 0;
 }
 
+// Pull model step that runs the tasks of each batch on this thread in reverse order
+static void StepReversePull( b2WorldId worldId, float timeStep, int subStepCount )
+{
+	b2TaskBatch batch = b2World_BeginStep( worldId, timeStep, subStepCount );
+	while ( batch.count > 0 )
+	{
+		for ( int i = batch.count - 1; i >= 0; --i )
+		{
+			batch.tasks[i].fcn( batch.tasks[i].context );
+		}
+
+		batch = b2World_ContinueStep( worldId );
+	}
+}
+
 // A dam break with a few dynamic bodies, hashed after the given steps.
-static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationCount, int* stripCount )
+static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationCount, int* stripCount,
+								  bool reversePull )
 {
 	b2WorldDef worldDef = b2DefaultWorldDef();
 	worldDef.workerCount = workerCount;
@@ -521,7 +616,14 @@ static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationC
 
 	for ( int i = 0; i < stepCount; ++i )
 	{
-		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		if ( reversePull )
+		{
+			StepReversePull( worldId, 1.0f / 60.0f, 4 );
+		}
+		else
+		{
+			b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		}
 	}
 
 	// Enough strips for the colored stages to run concurrently
@@ -550,14 +652,14 @@ static int ParticleDeterminismTest( void )
 	for ( int iterationCount = 1; iterationCount <= 2; ++iterationCount )
 	{
 		int stripCount = 0;
-		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount );
+		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount, false );
 		printf( "  iterations=%d strips=%d hash=0x%08X\n", iterationCount, stripCount, reference );
 		ENSURE( stripCount >= 6 );
 
 		int workerCounts[] = { 2, 4, 8 };
 		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )
 		{
-			uint32_t hash = RunParticleScene( workerCounts[i], stepCount, iterationCount, &stripCount );
+			uint32_t hash = RunParticleScene( workerCounts[i], stepCount, iterationCount, &stripCount, false );
 			if ( hash != reference )
 			{
 				printf( "  iterations=%d workers=%d hash=0x%08X reference=0x%08X\n", iterationCount, workerCounts[i],
@@ -565,6 +667,14 @@ static int ParticleDeterminismTest( void )
 			}
 			ENSURE( hash == reference );
 		}
+
+		// Pull model with the tasks of each batch run in reverse order
+		uint32_t hash = RunParticleScene( 4, stepCount, iterationCount, &stripCount, true );
+		if ( hash != reference )
+		{
+			printf( "  iterations=%d reverse pull hash=0x%08X reference=0x%08X\n", iterationCount, hash, reference );
+		}
+		ENSURE( hash == reference );
 	}
 
 	return 0;
@@ -874,6 +984,7 @@ int ParticleTest( void )
 	RUN_SUBTEST( ParticleLifecycleTest );
 	RUN_SUBTEST( ParticleShapeDistanceTest );
 	RUN_SUBTEST( ParticleSortTest );
+	RUN_SUBTEST( ParticlePermutationTest );
 	RUN_SUBTEST( ParticleContactBruteForceTest );
 	RUN_SUBTEST( ParticlePoolTest );
 	RUN_SUBTEST( ParticleBodyCouplingTest );
