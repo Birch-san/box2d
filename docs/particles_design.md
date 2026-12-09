@@ -162,7 +162,7 @@ Each iteration, after zombie removal:
    (parallel over index ranges); remap pairs, triads and handles.
 3. Build the **row table** (start index of each non-empty major coordinate) and the **strips**:
    consecutive whole rows grouped until a strip holds at least `B2_PARTICLE_STRIP_TARGET`
-   particles (tunable constant, start with 1024). A strip never splits a row.
+   particles (tunable constant, 256 since the M2/M3 merge, 1024 before). A strip never splits a row.
 
 Invariant: a contact (a, b) with a < b has b in the same row as a or in the next row. Hence a
 contact owned by strip *s* (the strip of a) touches only particles of strips *s* and *s + 1*.
@@ -673,7 +673,8 @@ worlds).
 `-D`. Claiming one strip per block is best (2 and 4 strips per claim are 5 to 25% slower at 8
 workers). A strip target of 256 is about 5% faster at 4 and 8 workers than 1024, but the strip
 partition sets the processing order of the colored stages, so changing it changes results; the
-default stays 1024 so the M1 determinism hashes hold. Revisit together with the M2 hashes.
+default stayed 1024 in M3 so the M1 determinism hashes held. It is 256 since the M2/M3 merge (see
+below). `B2_PARTICLE_PARTICLES_PER_TASK` (1024) no longer follows the strip target.
 
 **Stage fusion** was not done. Small per strip stages (gravity, pressure accumulate, body pressure,
 limit velocity, integrate) cost 4 to 10 µs each at 8 workers on the dam, mostly the
@@ -682,7 +683,7 @@ function changes: a table level "fuse with next" flag (or a run of consecutive `
 no serial row between them) could publish one slot whose block runs the stage functions of the run
 in order on the same strips. That is valid because per strip stages only touch their own strips.
 
-**Determinism.** Unchanged hashes for the determinism test: `0x962C23F2` / `0xD3F44FC5` (single
+**Determinism.** Unchanged hashes (strip target 1024) for the determinism test: `0x962C23F2` / `0xD3F44FC5` (single
 precision) and `0x3E6D09D0` / `0x682013E2` (double precision), for 1, 2, 4 and 8 workers, both pull
 orders, SIMD on and off, and the WASM build (SSE2 path through WASM SIMD, run in node).
 
@@ -711,3 +712,21 @@ workers, both pull orders and SIMD on and off, before any tuning.
 - **Particle count.** Particles are only created through the API, outside the step. Lifetimes (first
   iteration) only set zombie flags and the zombie stage only lowers `count`, so block stamps sized from
   `count` at staging stay sufficient.
+
+**Strip target 256 and expected hashes.** After the merge the default strip target became 256, which
+changes results. The tests now check fixed expected hashes for the default target (like
+`shared/determinism.h` for rigid bodies), in addition to comparing 1, 2, 4 and 8 workers, the reverse
+pull order with 4 workers and the single threaded forward pull order with 8 workers:
+
+| scene, iterations | single precision | double precision |
+|---|---|---|
+| dam (`ParticleDeterminismTest`), 1 | `0x3A9F871F` | `0x39C2DDE9` |
+| dam, 2 | `0x3850B0E3` | `0xAB500A56` |
+| all features (`ParticleAllFeaturesDeterminismTest`), 1 | `0xEF9AE17D` | `0xBE45F377` |
+| all features, 2 | `0xDFB3AFAD` | `0x17DB8854` |
+
+They are the same in Debug, RelWithDebInfo and Release, with SIMD on and off. Re-baselining found
+that rigid groups rotated with `cosf` / `sinf`: optimized builds on macOS merge the two into
+`__sincosf_stret`, which rounds differently, so Debug and Release disagreed on the all features hash.
+`b2MakeParticleRot` now computes the rotation with double precision range reduction and Taylor
+polynomials (correctly rounded operations only), which is also independent of the C library.

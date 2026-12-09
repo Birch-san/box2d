@@ -653,6 +653,17 @@ static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationC
 	return hash;
 }
 
+// Expected hashes of the determinism scene for 1 and 2 iterations, the same on every platform and
+// worker count. They depend on the strip partition, so they are only checked for the default target.
+#if B2_PARTICLE_STRIP_TARGET == 256
+#if defined( BOX2D_DOUBLE_PRECISION )
+static const uint32_t ParticleExpectedHashes[2] = { 0x39C2DDE9, 0xAB500A56 };
+#else
+static const uint32_t ParticleExpectedHashes[2] = { 0x3A9F871F, 0x3850B0E3 };
+#endif
+#define PARTICLE_EXPECTED_HASHES
+#endif
+
 // Bitwise determinism across worker counts
 static int ParticleDeterminismTest( void )
 {
@@ -663,6 +674,9 @@ static int ParticleDeterminismTest( void )
 		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount, StepModeScheduler );
 		printf( "  iterations=%d strips=%d hash=0x%08X\n", iterationCount, stripCount, reference );
 		ENSURE( stripCount >= 6 );
+#if defined( PARTICLE_EXPECTED_HASHES )
+		ENSURE( reference == ParticleExpectedHashes[iterationCount - 1] );
+#endif
 
 		int workerCounts[] = { 2, 4, 8 };
 		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )

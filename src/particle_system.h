@@ -25,9 +25,10 @@ typedef struct b2Shape b2Shape;
 typedef struct b2World b2World;
 
 // Minimum number of particles per strip. Strips hold whole grid rows. The strip partition sets the
-// order of the colored stages, so changing it changes results (deterministically).
+// order of the colored stages, so changing it changes results (deterministically). 256 is 5 to 7%
+// faster than 1024 at 4 and 8 workers on the dam benchmarks.
 #ifndef B2_PARTICLE_STRIP_TARGET
-#define B2_PARTICLE_STRIP_TARGET 1024
+#define B2_PARTICLE_STRIP_TARGET 256
 #endif
 
 // LiquidFun tuning constants (b2_common.h)
@@ -313,8 +314,11 @@ typedef void b2ParticleRangeFcn( void* context, int start, int end, int workerIn
 #define B2_PARTICLE_STRIPS_PER_BLOCK 1
 #endif
 
-// A system with fewer particles than this per task uses fewer tasks
-#define B2_PARTICLE_PARTICLES_PER_TASK B2_PARTICLE_STRIP_TARGET
+// A system with fewer particles than this per task uses fewer tasks. Independent of the strip target
+// so small systems do not keep several tasks spinning. Does not change results.
+#ifndef B2_PARTICLE_PARTICLES_PER_TASK
+#define B2_PARTICLE_PARTICLES_PER_TASK 1024
+#endif
 
 // Parallel loops (b2ParticleParallelFor) per iteration budgeted in the slot array. An iteration runs at
 // most 21: bounds, keys, up to 4 scatter and 3 histogram passes of the radix sort, 11 buffer gathers

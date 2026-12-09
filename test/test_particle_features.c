@@ -1467,6 +1467,18 @@ static uint32_t RunAllFeatures( int workerCount, int iterationCount, FeatureStep
 	return hash;
 }
 
+// Expected hashes of the all features scene for 1 and 2 iterations. They depend on the strip partition,
+// so they are only checked for the default target. Rigid groups rotate with cosf and sinf (as
+// LiquidFun), so this scene also depends on the C library.
+#if B2_PARTICLE_STRIP_TARGET == 256
+#if defined( BOX2D_DOUBLE_PRECISION )
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0xBE45F377, 0x17DB8854 };
+#else
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0xEF9AE17D, 0xDFB3AFAD };
+#endif
+#define ALL_FEATURES_EXPECTED_HASHES
+#endif
+
 static int ParticleAllFeaturesDeterminismTest( void )
 {
 	for ( int iterationCount = 1; iterationCount <= 2; ++iterationCount )
@@ -1477,6 +1489,9 @@ static int ParticleAllFeaturesDeterminismTest( void )
 		printf( "  iterations=%d particles=%d strips=%d workers=1 hash=0x%08X\n", iterationCount, particleCount,
 				stripCount, reference );
 		ENSURE( stripCount >= 4 );
+#if defined( ALL_FEATURES_EXPECTED_HASHES )
+		ENSURE( reference == AllFeaturesExpectedHashes[iterationCount - 1] );
+#endif
 
 		int workerCounts[] = { 2, 4, 8 };
 		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )
