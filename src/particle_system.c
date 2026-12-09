@@ -206,6 +206,7 @@ void b2DestroyParticleWorld( b2World* world )
 		}
 	}
 
+	b2DestroyParticleStepContext( &world->particleStepContext );
 	b2Array_Destroy( world->particleSystems );
 	b2Array_Destroy( world->particleGroups );
 	b2DestroyIdPool( &world->particleSystemIdPool );

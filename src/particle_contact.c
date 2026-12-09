@@ -4,8 +4,10 @@
 #include "aabb.h"
 #include "body.h"
 #include "core.h"
+#include "particle_simd.h"
 #include "particle_system.h"
 #include "physics_world.h"
+#include "platform.h"
 #include "shape.h"
 #include "solver_set.h"
 
@@ -66,19 +68,65 @@ int b2ParticleContactRun( const b2Vec2* positions, const uint32_t* flags, int a,
 	return count;
 }
 
-static void b2AppendContactRun( b2ParticleStripOutput* output, const b2Vec2* positions, const uint32_t* flags, int a,
-								int runStart, int runEnd, float diameter )
+// Wide kernel: the same contacts in the same order with the same arithmetic as b2ParticleContactRun,
+// four candidates at a time. Loads stay within [0, runEnd): the last chunk of a run is shifted down to
+// end at runEnd and the lanes before the run are masked off.
+static int b2ParticleContactRunWide( const b2Vec2* positions, const uint32_t* flags, int a, int runStart, int runEnd,
+									 float diameter, b2ParticleContact* out )
 {
-	int runCount = runEnd - runStart;
-	if ( runCount <= 0 )
+	if ( runEnd < 4 )
 	{
-		return;
+		return b2ParticleContactRun( positions, flags, a, runStart, runEnd, diameter, out );
 	}
 
-	int count = output->contacts.count;
-	b2Array_Grow( output->contacts, count + runCount );
-	int added = b2ParticleContactRun( positions, flags, a, runStart, runEnd, diameter, output->contacts.data + count );
-	output->contacts.count = count + added;
+	float squaredDiameter = diameter * diameter;
+	float inverseDiameter = 1.0f / diameter;
+	b2Vec2 pa = positions[a];
+	uint32_t flagsA = flags[a];
+
+	b2ParticleFloat4 ax = b2ParticleSplat( pa.x );
+	b2ParticleFloat4 ay = b2ParticleSplat( pa.y );
+	b2ParticleFloat4 maxSquared = b2ParticleSplat( squaredDiameter );
+	b2ParticleFloat4 invDiameter = b2ParticleSplat( inverseDiameter );
+	b2ParticleFloat4 zero = b2ParticleSplat( 0.0f );
+	b2ParticleFloat4 one = b2ParticleSplat( 1.0f );
+
+	int count = 0;
+	for ( int b = runStart; b < runEnd; b += 4 )
+	{
+		int base = b;
+		uint32_t valid = 0xF;
+		int remaining = runEnd - b;
+		if ( remaining < 4 )
+		{
+			base = runEnd - 4;
+			valid = ( 0xFu << ( 4 - remaining ) ) & 0xFu;
+		}
+
+		b2ParticleFloat4 x, y;
+		b2ParticleLoadVec2x4( positions + base, &x, &y );
+		b2ParticleFloat4 dx = b2ParticleSub( x, ax );
+		b2ParticleFloat4 dy = b2ParticleSub( y, ay );
+		b2ParticleFloat4 distanceSquared = b2ParticleAdd( b2ParticleMul( dx, dx ), b2ParticleMul( dy, dy ) );
+
+		uint32_t hits = b2ParticleLessMask( distanceSquared, maxSquared ) & valid;
+		if ( hits == 0 )
+		{
+			continue;
+		}
+
+		// Coincident particles get weight 1 and a zero normal. Their lanes compute inf and NaN here.
+		b2ParticleFloat4 invDistance = b2ParticleDiv( one, b2ParticleSqrt( distanceSquared ) );
+		b2ParticleFloat4 weight = b2ParticleSub( one, b2ParticleMul( b2ParticleMul( distanceSquared, invDistance ), invDiameter ) );
+		weight = b2ParticleSelectPositive( distanceSquared, weight, one );
+		b2ParticleFloat4 nx = b2ParticleSelectPositive( distanceSquared, b2ParticleMul( invDistance, dx ), zero );
+		b2ParticleFloat4 ny = b2ParticleSelectPositive( distanceSquared, b2ParticleMul( invDistance, dy ), zero );
+
+		// Branch free: writes all four lanes and advances over the hits
+		count = b2ParticleEmitContacts4( out, count, a, base, flags, flagsA, weight, nx, ny, hits );
+	}
+
+	return count;
 }
 
 void b2FindParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
@@ -105,15 +153,22 @@ void b2FindParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContex
 		int nextRowStart = strip->start;
 		int nextRowEnd = strip->start;
 
-		for ( int a = strip->start; a < strip->end; ++a )
+		// Particles of one cell share the end of run 1 and all of run 2, so the cursors advance per cell
+		int a = strip->start;
+		while ( a < strip->end )
 		{
 			uint32_t key = keys[a];
+			int cellStop = a + 1;
+			while ( cellStop < count && keys[cellStop] == key )
+			{
+				cellStop += 1;
+			}
 
 			// Run 1: rest of this cell and the next cell in this row. The minor offset leaves room so
 			// key + 1 never carries into the major bits.
-			if ( cellEnd < a + 1 )
+			if ( cellEnd < cellStop )
 			{
-				cellEnd = a + 1;
+				cellEnd = cellStop;
 			}
 
 			uint32_t cellLimit = key + 1;
@@ -122,9 +177,9 @@ void b2FindParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContex
 				cellEnd += 1;
 			}
 
-			b2AppendContactRun( output, positions, flags, a, a + 1, cellEnd, diameter );
-
 			// Run 2: cells minor - 1 .. minor + 1 of the next row
+			int runStart = 0;
+			int runEnd = 0;
 			if ( ( key >> minorBits ) < maxMajor )
 			{
 				uint32_t lowerKey = key + rowStep - 1;
@@ -145,8 +200,23 @@ void b2FindParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContex
 					nextRowEnd += 1;
 				}
 
-				b2AppendContactRun( output, positions, flags, a, nextRowStart, nextRowEnd, diameter );
+				runStart = nextRowStart;
+				runEnd = nextRowEnd;
 			}
+
+			// Room for every candidate of the cell plus the four lanes the wide kernel may write past a run
+			int contactCount = output->contacts.count;
+			int cellCount = cellStop - a;
+			b2Array_Grow( output->contacts, contactCount + cellCount * ( cellEnd - a + runEnd - runStart ) + 4 );
+			b2ParticleContact* contacts = output->contacts.data;
+
+			for ( ; a < cellStop; ++a )
+			{
+				contactCount += b2ParticleContactRunWide( positions, flags, a, a + 1, cellEnd, diameter, contacts + contactCount );
+				contactCount += b2ParticleContactRunWide( positions, flags, a, runStart, runEnd, diameter, contacts + contactCount );
+			}
+
+			output->contacts.count = contactCount;
 		}
 	}
 }
@@ -344,8 +414,73 @@ void b2QueryParticleCandidates( b2World* world, b2ParticleSystem* system, b2Part
 	}
 }
 
+// Bounds of a range of particles. Four independent accumulators shorten the dependency chain, min and
+// max are exact so the result does not depend on the order.
+static b2AABB b2ComputeParticleBounds( const b2Vec2* positions, int start, int end )
+{
+	b2Vec2 lower[4], upper[4];
+	for ( int k = 0; k < 4; ++k )
+	{
+		lower[k] = positions[start];
+		upper[k] = positions[start];
+	}
+
+	int i = start + 1;
+	for ( ; i + 4 <= end; i += 4 )
+	{
+		for ( int k = 0; k < 4; ++k )
+		{
+			lower[k] = b2Min( lower[k], positions[i + k] );
+			upper[k] = b2Max( upper[k], positions[i + k] );
+		}
+	}
+
+	for ( ; i < end; ++i )
+	{
+		lower[0] = b2Min( lower[0], positions[i] );
+		upper[0] = b2Max( upper[0], positions[i] );
+	}
+
+	b2AABB box;
+	box.lowerBound = b2Min( b2Min( lower[0], lower[1] ), b2Min( lower[2], lower[3] ) );
+	box.upperBound = b2Max( b2Max( upper[0], upper[1] ), b2Max( upper[2], upper[3] ) );
+	return box;
+}
+
+// The grid cell of a coordinate, with the arithmetic and clamping of the keys (particle_sort.c). The
+// map is monotone, so a particle inside an interval has a cell inside the cells of the interval ends.
+static uint32_t b2GetParticleCell( float coordinate, double inverseCellSize, double lowerCell, uint32_t maxCell )
+{
+	double cell = floor( (double)coordinate * inverseCellSize ) - lowerCell;
+	double maxCellValue = (double)maxCell;
+	cell = cell > 0.0 ? ( cell < maxCellValue ? cell : maxCellValue ) : 0.0;
+	return (uint32_t)cell;
+}
+
+// First index in [start, end) with keys[index] >= key
+static int b2LowerBoundKey( const uint32_t* keys, int start, int end, uint32_t key )
+{
+	while ( start < end )
+	{
+		int mid = start + ( end - start ) / 2;
+		if ( keys[mid] < key )
+		{
+			start = mid + 1;
+		}
+		else
+		{
+			end = mid;
+		}
+	}
+	return start;
+}
+
+// Most candidates per strip that get a culled particle range, the rest test every particle
+#define B2_PARTICLE_MAX_CULLED_CANDIDATES 32
+
 // As LiquidFun UpdateBodyContacts, per strip. Iterating particles in the outer loop produces body
-// contacts sorted by particle index, with shapes in query order.
+// contacts sorted by particle index, with shapes in query order. Particles are culled per row: the
+// particles of a row that may be inside the grown box of a candidate are one key range.
 void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
 									  int stripEnd, int workerIndex )
 {
@@ -354,10 +489,21 @@ void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepCo
 	b2World* world = context->world;
 	const b2Vec2* positions = system->buffers.positions;
 	const uint32_t* flags = system->buffers.flags;
+	const uint32_t* keys = system->keys;
+	const int* rowStarts = system->rowStarts.data;
+	int rowCount = system->rowStarts.count - 1;
+	int minorBits = system->minorBits;
+	int majorIndex = system->majorAxis;
+	int minorIndex = 1 - majorIndex;
 	float diameter = system->diameter;
 	float inverseDiameter = system->inverseDiameter;
 	float particleInvMass = b2GetParticleInvMass( system );
 	uint16_t worldId = world->worldId;
+
+	// Cell ranges of the candidates, B2_NULL_INDEX major range for no culling
+	uint32_t majorLower[B2_PARTICLE_MAX_CULLED_CANDIDATES], majorUpper[B2_PARTICLE_MAX_CULLED_CANDIDATES];
+	uint32_t minorLower[B2_PARTICLE_MAX_CULLED_CANDIDATES], minorUpper[B2_PARTICLE_MAX_CULLED_CANDIDATES];
+	int rangeStart[B2_PARTICLE_MAX_CULLED_CANDIDATES], rangeEnd[B2_PARTICLE_MAX_CULLED_CANDIDATES];
 
 	for ( int stripIndex = stripStart; stripIndex < stripEnd; ++stripIndex )
 	{
@@ -366,12 +512,7 @@ void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepCo
 		b2Array_Clear( output->bodyContacts );
 		b2Array_Clear( output->bodyContactBodies );
 
-		b2AABB box = { positions[strip->start], positions[strip->start] };
-		for ( int a = strip->start + 1; a < strip->end; ++a )
-		{
-			box.lowerBound = b2Min( box.lowerBound, positions[a] );
-			box.upperBound = b2Max( box.upperBound, positions[a] );
-		}
+		b2AABB box = b2ComputeParticleBounds( positions, strip->start, strip->end );
 
 		b2Vec2 extension = { diameter, diameter };
 		box.lowerBound = b2Sub( box.lowerBound, extension );
@@ -393,37 +534,117 @@ void b2FindParticleBodyContactsStage( b2ParticleSystem* system, b2ParticleStepCo
 			candidates[c].box.upperBound = b2Add( candidates[c].box.upperBound, extension );
 		}
 
-		for ( int a = strip->start; a < strip->end; ++a )
+		int culledCount = b2MinInt( candidateCount, B2_PARTICLE_MAX_CULLED_CANDIDATES );
+		for ( int c = 0; c < culledCount; ++c )
 		{
-			b2Vec2 ap = positions[a];
-			for ( int c = 0; c < candidateCount; ++c )
+			b2AABB cb = candidates[c].box;
+			if ( b2IsValidAABB( cb ) == false )
 			{
-				const b2ParticleShapeCandidate* candidate = candidates + c;
-				b2AABB cb = candidate->box;
-				if ( ap.x < cb.lowerBound.x || cb.upperBound.x < ap.x || ap.y < cb.lowerBound.y ||
-					 cb.upperBound.y < ap.y )
+				// Test every particle, as without culling
+				majorLower[c] = 0;
+				majorUpper[c] = UINT32_MAX;
+				minorLower[c] = 0;
+				minorUpper[c] = system->maxMinor;
+				continue;
+			}
+
+			const float* lower = &cb.lowerBound.x;
+			const float* upper = &cb.upperBound.x;
+			majorLower[c] = b2GetParticleCell( lower[majorIndex], system->inverseCellSize, system->lowerMajorCell, system->maxMajor );
+			majorUpper[c] = b2GetParticleCell( upper[majorIndex], system->inverseCellSize, system->lowerMajorCell, system->maxMajor );
+			minorLower[c] = b2GetParticleCell( lower[minorIndex], system->inverseCellSize, system->lowerMinorCell, system->maxMinor );
+			minorUpper[c] = b2GetParticleCell( upper[minorIndex], system->inverseCellSize, system->lowerMinorCell, system->maxMinor );
+		}
+
+		// First row of the strip
+		int row = 0;
+		{
+			int lowRow = 0, highRow = rowCount;
+			while ( lowRow < highRow )
+			{
+				int mid = lowRow + ( highRow - lowRow ) / 2;
+				if ( rowStarts[mid] < strip->start )
 				{
+					lowRow = mid + 1;
+				}
+				else
+				{
+					highRow = mid;
+				}
+			}
+			row = lowRow;
+		}
+
+		B2_ASSERT( rowStarts[row] == strip->start );
+
+		for ( ; row < rowCount && rowStarts[row] < strip->end; ++row )
+		{
+			int rowStart = rowStarts[row];
+			int rowEnd = rowStarts[row + 1];
+			uint32_t major = keys[rowStart] >> minorBits;
+			uint32_t rowKey = major << minorBits;
+
+			// Union of the candidate ranges in this row
+			int start = rowEnd;
+			int end = rowStart;
+			for ( int c = 0; c < culledCount; ++c )
+			{
+				if ( major < majorLower[c] || majorUpper[c] < major )
+				{
+					rangeStart[c] = rowEnd;
+					rangeEnd[c] = rowEnd;
 					continue;
 				}
 
-				const b2Shape* shape = world->shapes.data + candidate->shapeId;
-				float d;
-				b2Vec2 n;
-				b2ParticleShapeDistance( shape, candidate->transform, ap, &d, &n );
-				if ( d < diameter )
-				{
-					float invAm = ( flags[a] & b2_wallParticle ) ? 0.0f : particleInvMass;
-					b2Vec2 rp = b2Sub( ap, candidate->center );
-					float rpn = b2Cross( rp, n );
-					float invM = invAm + candidate->invMass + candidate->invInertia * rpn * rpn;
+				rangeStart[c] = b2LowerBoundKey( keys, rowStart, rowEnd, rowKey | ( minorLower[c] + 1u ) );
+				rangeEnd[c] = b2LowerBoundKey( keys, rangeStart[c], rowEnd, rowKey | ( minorUpper[c] + 2u ) );
+				start = b2MinInt( start, rangeStart[c] );
+				end = b2MaxInt( end, rangeEnd[c] );
+			}
 
-					b2ParticleBodyContact* contact = b2Array_Emplace( output->bodyContacts );
-					contact->particleIndex = a;
-					contact->shapeId = (b2ShapeId){ candidate->shapeId + 1, worldId, shape->generation };
-					contact->weight = 1.0f - d * inverseDiameter;
-					contact->normal = b2Neg( n );
-					contact->mass = invM > 0.0f ? 1.0f / invM : 0.0f;
-					b2Array_Push( output->bodyContactBodies, candidate->bodyId );
+			if ( culledCount < candidateCount )
+			{
+				start = rowStart;
+				end = rowEnd;
+			}
+
+			for ( int a = start; a < end; ++a )
+			{
+				b2Vec2 ap = positions[a];
+				for ( int c = 0; c < candidateCount; ++c )
+				{
+					if ( c < culledCount && ( a < rangeStart[c] || rangeEnd[c] <= a ) )
+					{
+						continue;
+					}
+
+					const b2ParticleShapeCandidate* candidate = candidates + c;
+					b2AABB cb = candidate->box;
+					if ( ap.x < cb.lowerBound.x || cb.upperBound.x < ap.x || ap.y < cb.lowerBound.y ||
+						 cb.upperBound.y < ap.y )
+					{
+						continue;
+					}
+
+					const b2Shape* shape = world->shapes.data + candidate->shapeId;
+					float d;
+					b2Vec2 n;
+					b2ParticleShapeDistance( shape, candidate->transform, ap, &d, &n );
+					if ( d < diameter )
+					{
+						float invAm = ( flags[a] & b2_wallParticle ) ? 0.0f : particleInvMass;
+						b2Vec2 rp = b2Sub( ap, candidate->center );
+						float rpn = b2Cross( rp, n );
+						float invM = invAm + candidate->invMass + candidate->invInertia * rpn * rpn;
+
+						b2ParticleBodyContact* contact = b2Array_Emplace( output->bodyContacts );
+						contact->particleIndex = a;
+						contact->shapeId = (b2ShapeId){ candidate->shapeId + 1, worldId, shape->generation };
+						contact->weight = 1.0f - d * inverseDiameter;
+						contact->normal = b2Neg( n );
+						contact->mass = invM > 0.0f ? 1.0f / invM : 0.0f;
+						b2Array_Push( output->bodyContactBodies, candidate->bodyId );
+					}
 				}
 			}
 		}
@@ -449,27 +670,77 @@ void b2RefreshParticleBodyRefs( b2World* world, b2ParticleSystem* system )
 	}
 }
 
+typedef struct b2ParticleMergeContext
+{
+	b2ParticleSystem* system;
+	int stripStart;
+} b2ParticleMergeContext;
+
+// Copy the contacts and body contacts of strips to their merged ranges
+static void b2ParticleMergeTask( void* context, int start, int end, int workerIndex )
+{
+	B2_UNUSED( workerIndex );
+	b2ParticleMergeContext* merge = context;
+	b2ParticleSystem* system = merge->system;
+
+	for ( int s = merge->stripStart + start; s < merge->stripStart + end; ++s )
+	{
+		const b2ParticleStrip* strip = system->strips.data + s;
+		const b2ParticleStripOutput* output = system->stripOutputs.data + s;
+
+		int count = strip->contactEnd - strip->contactStart;
+		if ( count > 0 )
+		{
+			memcpy( system->contacts.data + strip->contactStart, output->contacts.data, count * sizeof( b2ParticleContact ) );
+		}
+
+		count = strip->bodyContactEnd - strip->bodyContactStart;
+		if ( count > 0 )
+		{
+			memcpy( system->bodyContacts.data + strip->bodyContactStart, output->bodyContacts.data,
+					count * sizeof( b2ParticleBodyContact ) );
+		}
+	}
+}
+
 // Serial: concatenate the per strip contacts in strip order, build the body refs and wake the
-// touched bodies. This is the only place in the particle step that changes solver sets.
+// touched bodies. This is the only place in the particle step that changes solver sets. The copies
+// run in parallel over strips.
 void b2MergeParticleContactsStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
 								   int stripEnd, int workerIndex )
 {
 	B2_UNUSED( workerIndex );
 	b2World* world = context->world;
 
+	// Merged ranges of the strips
 	int contactCount = 0;
 	int bodyContactCount = 0;
 	for ( int s = stripStart; s < stripEnd; ++s )
 	{
-		contactCount += system->stripOutputs.data[s].contacts.count;
-		bodyContactCount += system->stripOutputs.data[s].bodyContacts.count;
+		b2ParticleStrip* strip = system->strips.data + s;
+		const b2ParticleStripOutput* output = system->stripOutputs.data + s;
+		strip->contactStart = contactCount;
+		contactCount += output->contacts.count;
+		strip->contactEnd = contactCount;
+		strip->bodyContactStart = bodyContactCount;
+		bodyContactCount += output->bodyContacts.count;
+		strip->bodyContactEnd = bodyContactCount;
 	}
 
-	b2Array_Resize( system->contacts, contactCount );
-	b2Array_Resize( system->bodyContacts, bodyContactCount );
-	b2Array_Resize( system->bodyContactRefs, bodyContactCount );
-	b2Array_Resize( system->bodyContactImpulses, bodyContactCount );
+	// Geometric growth: b2Array_Resize reserves the exact count, which reallocated (and copied) the
+	// large contact array nearly every iteration while a fluid compresses.
+	b2Array_Grow( system->contacts, contactCount );
+	b2Array_Grow( system->bodyContacts, bodyContactCount );
+	b2Array_Grow( system->bodyContactRefs, bodyContactCount );
+	b2Array_Grow( system->bodyContactImpulses, bodyContactCount );
+	system->contacts.count = contactCount;
+	system->bodyContacts.count = bodyContactCount;
+	system->bodyContactRefs.count = bodyContactCount;
+	system->bodyContactImpulses.count = bodyContactCount;
 	b2Array_Clear( system->bodyRefs );
+
+	b2ParticleMergeContext merge = { system, stripStart };
+	b2ParticleParallelFor( world, b2ParticleMergeTask, &merge, stripEnd - stripStart, 1 );
 
 	// Map body ids to body refs
 	int bodyCapacity = world->bodies.count;
@@ -484,29 +755,12 @@ void b2MergeParticleContactsStage( b2ParticleSystem* system, b2ParticleStepConte
 	}
 
 	int* bodyRefMap = system->bodyRefMap.data;
-	int contactIndex = 0;
-	int bodyContactIndex = 0;
 	for ( int s = stripStart; s < stripEnd; ++s )
 	{
-		b2ParticleStrip* strip = system->strips.data + s;
-		b2ParticleStripOutput* output = system->stripOutputs.data + s;
-
-		int count = output->contacts.count;
-		if ( count > 0 )
-		{
-			memcpy( system->contacts.data + contactIndex, output->contacts.data, count * sizeof( b2ParticleContact ) );
-		}
-		strip->contactStart = contactIndex;
-		strip->contactEnd = contactIndex + count;
-		contactIndex += count;
-
-		count = output->bodyContacts.count;
-		if ( count > 0 )
-		{
-			memcpy( system->bodyContacts.data + bodyContactIndex, output->bodyContacts.data,
-					count * sizeof( b2ParticleBodyContact ) );
-		}
-
+		const b2ParticleStrip* strip = system->strips.data + s;
+		const b2ParticleStripOutput* output = system->stripOutputs.data + s;
+		int bodyContactStart = strip->bodyContactStart;
+		int count = strip->bodyContactEnd - bodyContactStart;
 		for ( int k = 0; k < count; ++k )
 		{
 			int bodyId = output->bodyContactBodies.data[k];
@@ -519,13 +773,9 @@ void b2MergeParticleContactsStage( b2ParticleSystem* system, b2ParticleStepConte
 				b2Array_Push( system->bodyRefs, ref );
 			}
 
-			system->bodyContactRefs.data[bodyContactIndex + k] = refIndex;
-			system->bodyContactImpulses.data[bodyContactIndex + k] = b2Vec2_zero;
+			system->bodyContactRefs.data[bodyContactStart + k] = refIndex;
+			system->bodyContactImpulses.data[bodyContactStart + k] = b2Vec2_zero;
 		}
-
-		strip->bodyContactStart = bodyContactIndex;
-		strip->bodyContactEnd = bodyContactIndex + count;
-		bodyContactIndex += count;
 	}
 
 	// Reset the map and wake the touched dynamic bodies, in body ref order

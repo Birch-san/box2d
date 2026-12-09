@@ -4,16 +4,28 @@
 #include "core.h"
 #include "particle_system.h"
 #include "physics_world.h"
+#include "platform.h"
 #include "solver.h"
 #include "task.h"
 
+#include <limits.h>
 #include <string.h>
 
-// The particle step is a hand-rolled coroutine driven by a stage table, because the pull-model task
-// API returns one batch at a time. b2AdvanceParticles keeps a cursor (system, iteration, stage,
-// colour). Serial stages run inline. Per strip stages stage one parallel-for over all strips. Colored
-// stages stage one parallel-for over the even strips and, on the next call, one over the odd strips.
-// Adding a solver pass is one function and one table row.
+// The particle step is driven by a stage table. Adding a solver pass is one function and one table
+// row. Each particle system stages one batch per step: up to workerCount persistent tasks that run all
+// iterations and all stages of the system. This keeps the task count per step independent of the
+// number of stages and iterations, which matters for hosts with a per step task budget.
+//
+// The first task to arrive claims the orchestrator role (as the rigid body solver in solver.c). The
+// orchestrator walks the stage table for every iteration. It runs serial stages itself. For a per
+// strip stage, for each colour of a colored stage and for a parallel loop of a serial stage it writes
+// a slot (function, colour, item count, block size), publishes the slot by bumping an atomic
+// sequence, claims blocks like any worker and waits until all blocks of the slot are done. The other
+// tasks spin until the sequence changes, claim blocks of the published slot and finally exit when the
+// orchestrator publishes the done sentinel. A block is claimed by a CAS of its stamp to the sequence
+// of the slot. Slots are never reused within a batch and stamps only grow, so a late worker can never
+// claim a block of a slot that is already complete. The orchestrator alone can complete every stage,
+// so a host that runs the tasks of a batch one after another, in any order, works.
 
 typedef enum b2ParticleStageKind
 {
@@ -203,32 +215,6 @@ static bool b2IsParticleStageActive( const b2ParticleStage* stage, const b2Parti
 	return true;
 }
 
-// Parallel-for callback. Items are strips, or strips of one colour for colored stages.
-static void b2ParticleStageTask( int startIndex, int endIndex, int workerIndex, void* context )
-{
-	b2TracyCZoneNC( particle_task, "Particle Stage", b2_colorDeepSkyBlue, true );
-
-	b2ParticleStepContext* stepContext = context;
-	b2ParticleSystem* system = stepContext->system;
-	b2ParticleStageFcn* fcn = stepContext->activeFcn;
-
-	if ( stepContext->activeColored == false )
-	{
-		fcn( system, stepContext, startIndex, endIndex, workerIndex );
-	}
-	else
-	{
-		int color = stepContext->activeColor;
-		for ( int i = startIndex; i < endIndex; ++i )
-		{
-			int stripIndex = 2 * i + color;
-			fcn( system, stepContext, stripIndex, stripIndex + 1, workerIndex );
-		}
-	}
-
-	b2TracyCZoneEnd( particle_task );
-}
-
 // Returns true if the system needs simulation this step.
 static bool b2BeginParticleSystem( b2World* world, b2ParticleStepContext* context, b2ParticleSystem* system )
 {
@@ -282,124 +268,441 @@ static void b2EndParticleSystem( b2ParticleSystem* system )
 	system->stamp += 1;
 }
 
+
+#define B2_PARTICLE_DONE_SEQUENCE INT_MAX
+
+// Stagger the first block of each task so tasks tend to process the same strips in every stage, as
+// GetWorkerStartIndex in solver.c
+static int b2GetParticleStartBlock( int workerIndex, int blockCount, int taskCount )
+{
+	if ( blockCount <= taskCount )
+	{
+		return workerIndex < blockCount ? workerIndex : B2_NULL_INDEX;
+	}
+
+	int blocksPerTask = blockCount / taskCount;
+	int remainder = blockCount - blocksPerTask * taskCount;
+	return blocksPerTask * workerIndex + b2MinInt( remainder, workerIndex );
+}
+
+static void b2RunParticleBlock( b2ParticleStepContext* context, const b2ParticleStageSlot* slot, int blockIndex,
+								int workerIndex )
+{
+	int start = blockIndex * slot->blockSize;
+	int end = b2MinInt( start + slot->blockSize, slot->itemCount );
+	B2_ASSERT( start < end );
+
+	switch ( slot->kind )
+	{
+		case b2_particleSlotStrips:
+			slot->stageFcn( context->system, context, start, end, workerIndex );
+			break;
+
+		case b2_particleSlotColored:
+			for ( int i = start; i < end; ++i )
+			{
+				int stripIndex = 2 * i + slot->color;
+				slot->stageFcn( context->system, context, stripIndex, stripIndex + 1, workerIndex );
+			}
+			break;
+
+		case b2_particleSlotRange:
+			slot->rangeFcn( slot->rangeContext, start, end, workerIndex );
+			break;
+
+		default:
+			B2_ASSERT( false );
+			break;
+	}
+}
+
+// Claim and run blocks of a published slot. Each task starts at its own block and sweeps the ring.
+static void b2ExecuteParticleSlot( b2ParticleStepContext* context, b2ParticleStageSlot* slot, int sequence,
+								   int workerIndex, bool orchestrator )
+{
+	b2TracyCZoneNC( particle_slot, "Particle Slot", b2_colorDeepSkyBlue, true );
+
+	int blockCount = slot->blockCount;
+	int startIndex = b2GetParticleStartBlock( workerIndex, blockCount, context->taskCount );
+	if ( startIndex == B2_NULL_INDEX )
+	{
+		if ( orchestrator == false )
+		{
+			b2TracyCZoneEnd( particle_slot );
+			return;
+		}
+
+		startIndex = 0;
+	}
+
+	b2AtomicInt* stamps = context->blockStamps;
+	int completedCount = 0;
+	int blockIndex = startIndex;
+	for ( int i = 0; i < blockCount; ++i )
+	{
+		// Stamps only grow. A block with a stamp below the sequence is unclaimed in this slot.
+		int stamp = b2AtomicLoadInt( stamps + blockIndex );
+		if ( stamp < sequence && b2AtomicCompareExchangeInt( stamps + blockIndex, stamp, sequence ) )
+		{
+			b2RunParticleBlock( context, slot, blockIndex, workerIndex );
+			completedCount += 1;
+		}
+
+		blockIndex += 1;
+		if ( blockIndex == blockCount )
+		{
+			blockIndex = 0;
+		}
+	}
+
+	if ( completedCount > 0 )
+	{
+		b2AtomicFetchAddInt( &slot->completionCount, completedCount );
+	}
+
+	b2TracyCZoneEnd( particle_slot );
+}
+
+// Orchestrator: run a slot to completion, in parallel if possible.
+static void b2RunParticleSlot( b2ParticleStepContext* context, const b2ParticleStageSlot* desc )
+{
+	int itemCount = desc->itemCount;
+	if ( itemCount <= 0 )
+	{
+		return;
+	}
+
+	b2ParticleStageSlot local = *desc;
+	int blockSize = b2MaxInt( 1, local.blockSize );
+	int blockCount = ( itemCount + blockSize - 1 ) / blockSize;
+
+	// Respect the stamp capacity by growing the blocks
+	int stampCapacity = context->blockStampCapacity;
+	if ( blockCount > stampCapacity && stampCapacity > 0 )
+	{
+		blockSize = ( itemCount + stampCapacity - 1 ) / stampCapacity;
+		blockCount = ( itemCount + blockSize - 1 ) / blockSize;
+	}
+
+	local.blockSize = blockSize;
+	local.blockCount = blockCount;
+
+	int workerIndex = context->orchestratorIndex;
+
+	// Run inline when there is nobody to share with, or when the slot budget is exhausted
+	if ( context->taskCount == 1 || blockCount == 1 || context->slotCount == context->slotCapacity )
+	{
+		if ( context->taskCount > 1 && blockCount > 1 )
+		{
+			context->stepInlineSlotCount += 1;
+		}
+
+		for ( int i = 0; i < blockCount; ++i )
+		{
+			b2RunParticleBlock( context, &local, i, workerIndex );
+		}
+		return;
+	}
+
+	b2ParticleStageSlot* slot = context->slots + context->slotCount;
+	*slot = local;
+	b2AtomicStoreInt( &slot->completionCount, 0 );
+	context->slotCount += 1;
+	int sequence = context->slotCount;
+	context->stepMaxSlotCount = b2MaxInt( context->stepMaxSlotCount, sequence );
+
+	// Publish. The store is sequentially consistent so the slot is visible to workers that see it.
+	b2AtomicStoreInt( &context->stageSequence, sequence );
+
+	b2ExecuteParticleSlot( context, slot, sequence, workerIndex, true );
+
+	// Wait for the other tasks to finish their blocks
+	while ( b2AtomicLoadInt( &slot->completionCount ) != blockCount )
+	{
+		b2Pause();
+	}
+}
+
+void b2ParticleParallelFor( b2World* world, b2ParticleRangeFcn* fcn, void* fcnContext, int itemCount, int blockSize )
+{
+	if ( itemCount <= 0 )
+	{
+		return;
+	}
+
+	b2ParticleStepContext* context = &world->particleStepContext;
+	if ( context->orchestrating == false )
+	{
+		fcn( fcnContext, 0, itemCount, 0 );
+		return;
+	}
+
+	b2ParticleStageSlot slot = {
+		.rangeFcn = fcn,
+		.rangeContext = fcnContext,
+		.kind = b2_particleSlotRange,
+		.itemCount = itemCount,
+		.blockSize = blockSize,
+	};
+	b2RunParticleSlot( context, &slot );
+}
+
+#if defined( B2_PARTICLE_PROFILE )
+b2ParticleProfile b2_particleProfile;
+
+void b2ParticleProfileAdd( const char* name, uint64_t ticks )
+{
+	float ms = b2GetMilliseconds( ticks );
+	b2ParticleProfile* profile = &b2_particleProfile;
+	for ( int i = 0; i < profile->count; ++i )
+	{
+		if ( profile->names[i] == name )
+		{
+			profile->ms[i] += (double)ms;
+			return;
+		}
+	}
+
+	if ( profile->count < B2_ARRAY_COUNT( profile->names ) )
+	{
+		profile->names[profile->count] = name;
+		profile->ms[profile->count] = (double)ms;
+		profile->count += 1;
+	}
+}
+#endif
+
+// Orchestrator: all iterations and stages of the current system
+static void b2SolveParticleSystem( b2ParticleStepContext* context )
+{
+	b2ParticleSystem* system = context->system;
+	int iterationCount = system->def.iterationCount;
+	int workerIndex = context->orchestratorIndex;
+
+	for ( int iteration = 0; iteration < iterationCount; ++iteration )
+	{
+		context->iteration = iteration;
+
+		for ( int stageIndex = 0; stageIndex < B2_PARTICLE_STAGE_COUNT; ++stageIndex )
+		{
+			const b2ParticleStage* stage = b2_particleStages + stageIndex;
+			if ( b2IsParticleStageActive( stage, system ) == false )
+			{
+				continue;
+			}
+
+			b2ParticleProfileBegin( stageTicks );
+
+			context->stageIndex = stageIndex;
+			context->color = 0;
+			int stripCount = system->strips.count;
+
+			switch ( stage->kind )
+			{
+				case b2_particleStageSerial:
+				{
+					b2TracyCZoneNC( particle_serial, "Particle Serial", b2_colorDeepSkyBlue, true );
+					stage->fcn( system, context, 0, stripCount, workerIndex );
+					b2TracyCZoneEnd( particle_serial );
+				}
+				break;
+
+				case b2_particleStagePerStrip:
+				{
+					b2ParticleStageSlot slot = {
+						.stageFcn = stage->fcn,
+						.kind = b2_particleSlotStrips,
+						.itemCount = stripCount,
+						.blockSize = B2_PARTICLE_STRIPS_PER_BLOCK,
+					};
+					b2RunParticleSlot( context, &slot );
+				}
+				break;
+
+				case b2_particleStageColored:
+				{
+					for ( int color = 0; color < 2; ++color )
+					{
+						context->color = color;
+						b2ParticleStageSlot slot = {
+							.stageFcn = stage->fcn,
+							.kind = b2_particleSlotColored,
+							.color = color,
+							.itemCount = color == 0 ? ( stripCount + 1 ) / 2 : stripCount / 2,
+							.blockSize = B2_PARTICLE_STRIPS_PER_BLOCK,
+						};
+						b2RunParticleSlot( context, &slot );
+					}
+				}
+				break;
+
+				default:
+					B2_ASSERT( false );
+					break;
+			}
+
+			b2ParticleProfileEnd( stage->name, stageTicks );
+		}
+	}
+}
+
+// The persistent task of a particle batch
+static void b2ParticleTask( void* taskContext )
+{
+	b2ParticleWorker* worker = taskContext;
+	b2ParticleStepContext* context = worker->context;
+	int workerIndex = worker->workerIndex;
+
+	if ( b2AtomicCompareExchangeInt( &context->orchestratorClaimed, 0, 1 ) )
+	{
+		b2TracyCZoneNC( particle_orchestrator, "Particle Orchestrator", b2_colorDeepSkyBlue, true );
+
+		context->orchestratorIndex = workerIndex;
+		context->orchestrating = true;
+		b2SolveParticleSystem( context );
+		context->orchestrating = false;
+
+		// Signal the workers to exit
+		b2AtomicStoreInt( &context->stageSequence, B2_PARTICLE_DONE_SEQUENCE );
+
+		b2TracyCZoneEnd( particle_orchestrator );
+		return;
+	}
+
+	// Worker: spin until a slot is published, as b2SolverTask
+	int lastSequence = 0;
+	for ( ;; )
+	{
+		int sequence;
+		int spinCount = 0;
+		while ( ( sequence = b2AtomicLoadInt( &context->stageSequence ) ) == lastSequence )
+		{
+			if ( spinCount > 5 )
+			{
+				b2Yield();
+				spinCount = 0;
+			}
+			else
+			{
+				b2Pause();
+				b2Pause();
+				spinCount += 1;
+			}
+		}
+
+		if ( sequence == B2_PARTICLE_DONE_SEQUENCE )
+		{
+			break;
+		}
+
+		B2_ASSERT( 0 < sequence && sequence <= context->slotCapacity );
+		b2ExecuteParticleSlot( context, context->slots + sequence - 1, sequence, workerIndex, false );
+		lastSequence = sequence;
+	}
+}
+
+// Stage the batch of a system: size the slots and stamps and add the tasks.
+static void b2StageParticleSystem( b2World* world, b2ParticleStepContext* context, b2ParticleSystem* system )
+{
+	b2StepContext* stepContext = world->stepContext;
+	int count = system->count;
+
+	// Every strip but the last holds at least B2_PARTICLE_STRIP_TARGET particles. Zombie removal only
+	// lowers the count during the step.
+	int maxStripCount = count / B2_PARTICLE_STRIP_TARGET + 1;
+	int taskCount = b2ClampInt( count / B2_PARTICLE_PARTICLES_PER_TASK, 1, world->workerCount );
+	B2_ASSERT( taskCount <= B2_MAX_WORKERS );
+
+	int slotCapacity = system->def.iterationCount * ( 2 * B2_PARTICLE_STAGE_COUNT + B2_PARTICLE_RANGE_SLOTS_PER_ITERATION );
+	if ( context->slotCapacity < slotCapacity )
+	{
+		b2Free( context->slots, context->slotCapacity * sizeof( b2ParticleStageSlot ) );
+		context->slots = b2Alloc( slotCapacity * sizeof( b2ParticleStageSlot ) );
+		context->slotCapacity = slotCapacity;
+	}
+
+	int stampCapacity = b2MaxInt( maxStripCount, B2_PARTICLE_MAX_RANGE_BLOCKS );
+	if ( context->blockStampCapacity < stampCapacity )
+	{
+		b2Free( context->blockStamps, context->blockStampCapacity * sizeof( b2AtomicInt ) );
+		context->blockStamps = b2Alloc( stampCapacity * sizeof( b2AtomicInt ) );
+		context->blockStampCapacity = stampCapacity;
+	}
+
+	// Tasks have not started yet, so plain stores are fine. The task system publishes them.
+	memset( context->blockStamps, 0, context->blockStampCapacity * sizeof( b2AtomicInt ) );
+	context->slotCount = 0;
+	context->taskCount = taskCount;
+	context->orchestratorIndex = B2_NULL_INDEX;
+	context->orchestrating = false;
+	b2AtomicStoreInt( &context->orchestratorClaimed, 0 );
+	b2AtomicStoreInt( &context->stageSequence, 0 );
+
+	for ( int i = 0; i < taskCount; ++i )
+	{
+		b2ParticleWorker* worker = context->workers + i;
+		worker->context = context;
+		worker->workerIndex = i;
+		b2AddTask( stepContext, b2_taskParticles, b2ParticleTask, worker );
+	}
+
+	context->stepTaskCount += taskCount;
+}
+
 void b2BeginParticles( b2World* world )
 {
+	// The slot and stamp arrays persist across steps
 	b2ParticleStepContext* context = &world->particleStepContext;
-	*context = (b2ParticleStepContext){ 0 };
 	context->world = world;
 	context->system = NULL;
 	context->systemIndex = -1;
+	context->stepTaskCount = 0;
+	context->stepInlineSlotCount = 0;
+	context->stepMaxSlotCount = 0;
+	context->iteration = 0;
+	context->stageIndex = 0;
+	context->color = 0;
 }
 
-// Advance the particle coroutine. Returns true when a batch was staged, false when all particle
-// systems are done for this step.
+void b2DestroyParticleStepContext( b2ParticleStepContext* context )
+{
+	b2Free( context->slots, context->slotCapacity * sizeof( b2ParticleStageSlot ) );
+	b2Free( context->blockStamps, context->blockStampCapacity * sizeof( b2AtomicInt ) );
+	context->slots = NULL;
+	context->slotCapacity = 0;
+	context->blockStamps = NULL;
+	context->blockStampCapacity = 0;
+}
+
+// Advance the particle phase. Stages one batch per particle system that needs simulation. Returns
+// true when a batch was staged, false when all particle systems are done for this step.
 bool b2AdvanceParticles( b2World* world )
 {
 	b2ParticleStepContext* context = &world->particleStepContext;
-	b2StepContext* stepContext = world->stepContext;
 
-	for ( ;; )
+	// The batch of the previous system is complete
+	if ( context->system != NULL )
 	{
-		if ( context->system == NULL )
+		B2_ASSERT( b2AtomicLoadInt( &context->stageSequence ) == B2_PARTICLE_DONE_SEQUENCE );
+		b2EndParticleSystem( context->system );
+		context->system = NULL;
+	}
+
+	int systemCapacity = world->particleSystems.count;
+	for ( int systemIndex = context->systemIndex + 1; systemIndex < systemCapacity; ++systemIndex )
+	{
+		context->systemIndex = systemIndex;
+		b2ParticleSystem* system = world->particleSystems.data + systemIndex;
+		if ( system->id == B2_NULL_INDEX || b2BeginParticleSystem( world, context, system ) == false )
 		{
-			// Find the next system
-			int systemIndex = context->systemIndex + 1;
-			int systemCapacity = world->particleSystems.count;
-			while ( systemIndex < systemCapacity && world->particleSystems.data[systemIndex].id == B2_NULL_INDEX )
-			{
-				systemIndex += 1;
-			}
-
-			if ( systemIndex >= systemCapacity )
-			{
-				context->systemIndex = systemCapacity;
-				return false;
-			}
-
-			context->systemIndex = systemIndex;
-			b2ParticleSystem* system = world->particleSystems.data + systemIndex;
-			if ( b2BeginParticleSystem( world, context, system ) == false )
-			{
-				continue;
-			}
-
-			context->system = system;
-		}
-
-		b2ParticleSystem* system = context->system;
-
-		if ( context->stageIndex == B2_PARTICLE_STAGE_COUNT )
-		{
-			context->stageIndex = 0;
-			context->iteration += 1;
-			if ( context->iteration == system->def.iterationCount )
-			{
-				b2EndParticleSystem( system );
-				context->system = NULL;
-				continue;
-			}
-		}
-
-		const b2ParticleStage* stage = b2_particleStages + context->stageIndex;
-		if ( b2IsParticleStageActive( stage, system ) == false )
-		{
-			context->stageIndex += 1;
 			continue;
 		}
 
-		int stripCount = system->strips.count;
-
-		switch ( stage->kind )
-		{
-			case b2_particleStageSerial:
-			{
-				b2TracyCZoneNC( particle_serial, "Particle Serial", b2_colorDeepSkyBlue, true );
-				stage->fcn( system, context, 0, stripCount, 0 );
-				context->stageIndex += 1;
-				b2TracyCZoneEnd( particle_serial );
-			}
-			break;
-
-			case b2_particleStagePerStrip:
-			{
-				context->activeFcn = stage->fcn;
-				context->activeColored = false;
-				context->activeColor = 0;
-				context->stageIndex += 1;
-				b2StageParallelFor( world, b2_taskParticles, b2ParticleStageTask, stripCount, 1, context );
-			}
-			break;
-
-			case b2_particleStageColored:
-			{
-				int color = context->color;
-				int itemCount = color == 0 ? ( stripCount + 1 ) / 2 : stripCount / 2;
-				context->activeFcn = stage->fcn;
-				context->activeColored = true;
-				context->activeColor = color;
-				if ( color == 0 )
-				{
-					context->color = 1;
-				}
-				else
-				{
-					context->color = 0;
-					context->stageIndex += 1;
-				}
-
-				b2StageParallelFor( world, b2_taskParticles, b2ParticleStageTask, itemCount, 1, context );
-			}
-			break;
-
-			default:
-				B2_ASSERT( false );
-				context->stageIndex += 1;
-				break;
-		}
-
-		if ( stepContext->batchTaskCount > 0 )
-		{
-			return true;
-		}
+		context->system = system;
+		b2StageParticleSystem( world, context, system );
+		return true;
 	}
+
+	context->systemIndex = systemCapacity;
+	return false;
 }

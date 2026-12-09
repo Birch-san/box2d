@@ -1283,23 +1283,44 @@ static void HashParticleSystem( uint32_t* hash, b2ParticleSystemId systemId )
 					b2ParticleSystem_GetContactCount( systemId ) * (int)sizeof( b2ParticleContact ) );
 }
 
-static void StepReverse( b2WorldId worldId )
+// How the all features scene is stepped
+typedef enum FeatureStepMode
+{
+	FeatureStepScheduler,
+	FeatureStepReversePull,
+	FeatureStepForwardPull,
+} FeatureStepMode;
+
+// Pull model step that runs the tasks of each batch on this thread, in reverse or forward order
+static void StepPull( b2WorldId worldId, bool reverse )
 {
 	b2TaskBatch batch = b2World_BeginStep( worldId, 1.0f / 60.0f, 4 );
 	while ( batch.count > 0 )
 	{
-		for ( int i = batch.count - 1; i >= 0; --i )
+		for ( int k = 0; k < batch.count; ++k )
 		{
+			int i = reverse ? batch.count - 1 - k : k;
 			batch.tasks[i].fcn( batch.tasks[i].context );
 		}
 		batch = b2World_ContinueStep( worldId );
 	}
 }
 
+// Task statistics of the particle phase over all steps of a scene
+typedef struct FeatureStepStats
+{
+	int maxStepTaskCount;
+	int maxEnqueueCount;
+	int maxSlotCount;
+	int slotCapacity;
+	int inlineSlotCount;
+} FeatureStepStats;
+
 // A scene with every feature: water, elastic, spring, rigid, solid, viscous, powder, tensile, color
 // mixing, static pressure, barrier, reactive and repulsive particles, lifetimes with destruction by
 // age at the maximum count, and dynamic bodies.
-static uint32_t RunAllFeatures( int workerCount, int iterationCount, bool reverse, int* stripCount, int* particleCount )
+static uint32_t RunAllFeatures( int workerCount, int iterationCount, FeatureStepMode mode, int* stripCount, int* particleCount,
+								FeatureStepStats* stats )
 {
 	b2WorldDef worldDef = b2DefaultWorldDef();
 	worldDef.workerCount = workerCount;
@@ -1399,14 +1420,22 @@ static uint32_t RunAllFeatures( int workerCount, int iterationCount, bool revers
 			B2_UNUSED( groupCount );
 		}
 
-		if ( reverse )
-		{
-			StepReverse( worldId );
-		}
-		else
+		if ( mode == FeatureStepScheduler )
 		{
 			b2World_Step( worldId, 1.0f / 60.0f, 4 );
 		}
+		else
+		{
+			StepPull( worldId, mode == FeatureStepReversePull );
+		}
+
+		const b2ParticleStepContext* stepContext = &b2GetWorldFromId( worldId )->particleStepContext;
+		b2Counters counters = b2World_GetCounters( worldId );
+		stats->maxStepTaskCount = b2MaxInt( stats->maxStepTaskCount, stepContext->stepTaskCount );
+		stats->maxEnqueueCount = b2MaxInt( stats->maxEnqueueCount, counters.enqueueCount );
+		stats->maxSlotCount = b2MaxInt( stats->maxSlotCount, stepContext->stepMaxSlotCount );
+		stats->slotCapacity = stepContext->slotCapacity;
+		stats->inlineSlotCount += stepContext->stepInlineSlotCount;
 	}
 
 	*stripCount = b2GetParticleSystemFromId( systemId )->strips.count;
@@ -1429,7 +1458,8 @@ static int ParticleAllFeaturesDeterminismTest( void )
 	for ( int iterationCount = 1; iterationCount <= 2; ++iterationCount )
 	{
 		int stripCount = 0, particleCount = 0;
-		uint32_t reference = RunAllFeatures( 1, iterationCount, false, &stripCount, &particleCount );
+		FeatureStepStats stats = { 0 };
+		uint32_t reference = RunAllFeatures( 1, iterationCount, FeatureStepScheduler, &stripCount, &particleCount, &stats );
 		printf( "  iterations=%d particles=%d strips=%d workers=1 hash=0x%08X\n", iterationCount, particleCount,
 				stripCount, reference );
 		ENSURE( stripCount >= 4 );
@@ -1437,14 +1467,33 @@ static int ParticleAllFeaturesDeterminismTest( void )
 		int workerCounts[] = { 2, 4, 8 };
 		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )
 		{
-			uint32_t hash = RunAllFeatures( workerCounts[i], iterationCount, false, &stripCount, &particleCount );
-			printf( "  iterations=%d workers=%d hash=0x%08X\n", iterationCount, workerCounts[i], hash );
+			int workerCount = workerCounts[i];
+			stats = (FeatureStepStats){ 0 };
+			uint32_t hash = RunAllFeatures( workerCount, iterationCount, FeatureStepScheduler, &stripCount, &particleCount,
+											&stats );
+			printf( "  iterations=%d workers=%d hash=0x%08X tasks %d enqueues %d slots %d of %d inline %d\n", iterationCount,
+					workerCount, hash, stats.maxStepTaskCount, stats.maxEnqueueCount, stats.maxSlotCount,
+					stats.slotCapacity, stats.inlineSlotCount );
 			ENSURE( hash == reference );
+
+			// One batch of at most workerCount tasks per step, and no slot fell back to inline execution
+			ENSURE( stats.maxStepTaskCount <= workerCount );
+			ENSURE( stats.maxEnqueueCount < 64 );
+			ENSURE( stats.inlineSlotCount == 0 );
+			ENSURE( stats.maxSlotCount <= stats.slotCapacity );
 		}
 
-		uint32_t hash = RunAllFeatures( 4, iterationCount, true, &stripCount, &particleCount );
+		stats = (FeatureStepStats){ 0 };
+		uint32_t hash = RunAllFeatures( 4, iterationCount, FeatureStepReversePull, &stripCount, &particleCount, &stats );
 		printf( "  iterations=%d reverse pull hash=0x%08X\n", iterationCount, hash );
 		ENSURE( hash == reference );
+		ENSURE( stats.inlineSlotCount == 0 );
+
+		stats = (FeatureStepStats){ 0 };
+		hash = RunAllFeatures( 8, iterationCount, FeatureStepForwardPull, &stripCount, &particleCount, &stats );
+		printf( "  iterations=%d forward pull hash=0x%08X\n", iterationCount, hash );
+		ENSURE( hash == reference );
+		ENSURE( stats.inlineSlotCount == 0 );
 	}
 	return 0;
 }
