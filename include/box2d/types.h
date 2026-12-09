@@ -47,6 +47,7 @@ typedef enum b2TaskType
 	b2_taskFinalize,	///< Updating body transforms and shape bounding boxes.
 	b2_taskContinuous,	///< Continuous collision detection.
 	b2_taskSensors,		///< Sensor overlaps and events.
+	b2_taskParticles,	///< Particle simulation.
 	b2_taskTypeCount	///< The type count.
 } b2TaskType;
 
@@ -628,6 +629,7 @@ typedef struct b2Profile
 	float bullets;			   ///<
 	float sleepIslands;		   ///<
 	float sensors;			   ///<
+	float particles;		   ///<
 } b2Profile;
 
 /// Counters that give details of the simulation size.
@@ -652,6 +654,9 @@ typedef struct b2Counters
 
 	/// Number of contacts recycled in the most recent step.
 	int recycledContactCount;
+
+	/// Number of particles in all particle systems.
+	int particleCount;
 
 } b2Counters;
 
@@ -1575,6 +1580,9 @@ typedef enum b2HexColor
 /// @ingroup debug
 B2_API b2HexColor b2GetGraphColor( int index );
 
+/// Particle color, see particle.h
+typedef struct b2ParticleColor b2ParticleColor;
+
 /// This struct holds callbacks you can implement to draw a Box2D world. Callbacks receive world
 /// coordinates. In large world mode the translation is double precision so it stays accurate far
 /// from the origin. Shift into your own camera frame inside the callbacks. Initialize with
@@ -1615,6 +1623,11 @@ typedef struct b2DebugDraw
 	/// Draw a bounding box. With double precision enabled, the single precision bounding box gets
 	/// increasing padding when moving far from the origin.
 	void ( *DrawBoundsFcn )( b2AABB aabb, b2HexColor color, void* context );
+
+	/// Draw particles. Centers are relative to the origin. Colors may be NULL. Optional, particles
+	/// are drawn as points if this is NULL.
+	void ( *DrawParticlesFcn )( const b2Vec2* centers, b2Pos origin, float radius, const b2ParticleColor* colors,
+								int count, void* context );
 
 	/// World bounds used for debug draw. An empty box draws nothing.
 	b2AABB drawingBounds;
@@ -1669,6 +1682,9 @@ typedef struct b2DebugDraw
 
 	/// Option to draw islands as bounding boxes
 	bool drawIslands;
+
+	/// Option to draw particles
+	bool drawParticles;
 
 	/// User context that is passed as an argument to drawing callback functions
 	void* context;

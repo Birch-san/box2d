@@ -1,0 +1,884 @@
+// SPDX-FileCopyrightText: 2026 Erin Catto
+// SPDX-License-Identifier: MIT
+
+#include "particle_system.h"
+#include "physics_world.h"
+#include "test_macros.h"
+
+#include "box2d/box2d.h"
+#include "box2d/particle.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Particle system tests. Some tests use internal functions to check layout invariants.
+
+typedef struct TestRandom
+{
+	uint32_t state;
+} TestRandom;
+
+static float RandomFloat( TestRandom* random, float lower, float upper )
+{
+	random->state = 1664525u * random->state + 1013904223u;
+	float unit = (float)( random->state >> 8 ) * ( 1.0f / 16777216.0f );
+	return lower + ( upper - lower ) * unit;
+}
+
+// A closed static box with interior [-halfWidth, halfWidth] x [0, height]
+static b2BodyId CreateContainer( b2WorldId worldId, float halfWidth, float height )
+{
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+
+	float t = 0.5f;
+	b2Polygon floor = b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, -0.5f * t }, b2Rot_identity );
+	b2Polygon ceiling = b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, height + 0.5f * t }, b2Rot_identity );
+	b2Polygon left = b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ -halfWidth - 0.5f * t, 0.5f * height },
+									  b2Rot_identity );
+	b2Polygon right =
+		b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ halfWidth + 0.5f * t, 0.5f * height }, b2Rot_identity );
+	b2CreatePolygonShape( bodyId, &shapeDef, &floor );
+	b2CreatePolygonShape( bodyId, &shapeDef, &ceiling );
+	b2CreatePolygonShape( bodyId, &shapeDef, &left );
+	b2CreatePolygonShape( bodyId, &shapeDef, &right );
+	return bodyId;
+}
+
+static b2ParticleSystemId CreateSystem( b2WorldId worldId, float radius )
+{
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = radius;
+	return b2CreateParticleSystem( worldId, &systemDef );
+}
+
+// Fill a box region with a particle group
+static b2ParticleGroupId CreateBlock( b2ParticleSystemId systemId, b2Vec2 center, float halfWidth, float halfHeight )
+{
+	b2Polygon box = b2MakeBox( halfWidth, halfHeight );
+	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
+	groupDef.shape = b2MakeProxy( box.vertices, box.count, 0.0f );
+	groupDef.position = center;
+	return b2CreateParticleGroup( systemId, &groupDef );
+}
+
+static int ParticleLifecycleTest( void )
+{
+	size_t byteCount = b2GetByteCount();
+
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 2.0f, 4.0f );
+
+	b2ParticleSystemId systemId = CreateSystem( worldId, 0.1f );
+	ENSURE( b2ParticleSystem_IsValid( systemId ) );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 0 );
+
+	// Single particles
+	b2ParticleDef particleDef = b2DefaultParticleDef();
+	particleDef.position = (b2Vec2){ 0.0f, 1.0f };
+	int index0 = b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	particleDef.position = (b2Vec2){ 0.5f, 1.0f };
+	particleDef.color = (b2ParticleColor){ 255, 0, 0, 255 };
+	int index1 = b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	ENSURE( index0 == 0 && index1 == 1 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 2 );
+	ENSURE( b2ParticleSystem_GetColors( systemId )[1].r == 255 );
+	ENSURE( b2ParticleSystem_GetColors( systemId )[0].r == 0 );
+
+	// A group from a polygon
+	b2ParticleGroupId groupId = CreateBlock( systemId, (b2Vec2){ 0.0f, 2.0f }, 0.5f, 0.5f );
+	ENSURE( b2ParticleGroup_IsValid( groupId ) );
+	int groupCount = b2ParticleGroup_GetParticleCount( groupId );
+	ENSURE( groupCount > 0 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 2 + groupCount );
+	ENSURE( B2_ID_EQUALS( b2ParticleSystem_GetParticleGroup( systemId, 2 ), groupId ) );
+	ENSURE( B2_IS_NULL( b2ParticleSystem_GetParticleGroup( systemId, 0 ) ) );
+
+	// Aggregates of a symmetric block at rest
+	float stride = 0.75f * 0.2f;
+	float particleMass = stride * stride;
+	ENSURE_SMALL( b2ParticleGroup_GetMass( groupId ) - groupCount * particleMass, 1e-4f );
+	b2Vec2 center = b2ParticleGroup_GetCenter( groupId );
+	ENSURE_SMALL( center.y - 2.0f, 0.1f );
+	ENSURE( b2ParticleGroup_GetInertia( groupId ) > 0.0f );
+	ENSURE_SMALL( b2ParticleGroup_GetAngularVelocity( groupId ), 1e-6f );
+
+	b2ParticleGroup_ApplyLinearImpulse( groupId, (b2Vec2){ b2ParticleGroup_GetMass( groupId ), 0.0f } );
+	ENSURE_SMALL( b2ParticleGroup_GetLinearVelocity( groupId ).x - 1.0f, 1e-4f );
+
+	// A circle group joined into the same group
+	b2ParticleGroupDef circleDef = b2DefaultParticleGroupDef();
+	b2Vec2 origin = b2Vec2_zero;
+	circleDef.shape = b2MakeProxy( &origin, 1, 0.3f );
+	circleDef.position = (b2Vec2){ -1.0f, 2.0f };
+	circleDef.groupId = groupId;
+	b2ParticleGroupId joinedId = b2CreateParticleGroup( systemId, &circleDef );
+	ENSURE( B2_ID_EQUALS( joinedId, groupId ) );
+	ENSURE( b2ParticleGroup_GetParticleCount( groupId ) > groupCount );
+
+	// Explicit positions in a group that can be empty
+	b2Vec2 points[3] = { { 1.0f, 3.0f }, { 1.2f, 3.0f }, { 1.4f, 3.0f } };
+	b2ParticleGroupDef pointsDef = b2DefaultParticleGroupDef();
+	pointsDef.positions = points;
+	pointsDef.positionCount = 3;
+	pointsDef.groupFlags = b2_particleGroupCanBeEmpty;
+	b2ParticleGroupId pointsGroupId = b2CreateParticleGroup( systemId, &pointsDef );
+	ENSURE( b2ParticleGroup_GetParticleCount( pointsGroupId ) == 3 );
+
+	int totalCount = b2ParticleSystem_GetParticleCount( systemId );
+
+	// Destroying a particle flags it, it is removed by the step
+	b2ParticleSystem_DestroyParticle( systemId, index0 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == totalCount );
+	ENSURE( b2ParticleSystem_GetParticleFlags( systemId, index0 ) & b2_zombieParticle );
+
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == totalCount - 1 );
+	ENSURE( b2World_GetCounters( worldId ).particleCount == totalCount - 1 );
+
+	// Destroying a group destroys its particles
+	int joinedCount = b2ParticleGroup_GetParticleCount( groupId );
+	b2DestroyParticleGroup( groupId );
+	ENSURE( b2ParticleGroup_IsValid( groupId ) == false );
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == totalCount - 1 - joinedCount );
+
+	// Destroying all particles of a group that can be empty keeps the group
+	const int* groupIndices = b2ParticleSystem_GetGroupIndices( systemId );
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( groupIndices[i] == pointsGroupId.index1 - 1 )
+		{
+			b2ParticleSystem_DestroyParticle( systemId, i );
+		}
+	}
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	ENSURE( b2ParticleGroup_IsValid( pointsGroupId ) );
+	ENSURE( b2ParticleGroup_GetParticleCount( pointsGroupId ) == 0 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 1 );
+
+	// A group that cannot be empty is destroyed when its last particle is
+	b2ParticleGroupId smallId = CreateBlock( systemId, (b2Vec2){ 0.0f, 1.0f }, 0.1f, 0.1f );
+	ENSURE( b2ParticleGroup_GetParticleCount( smallId ) > 0 );
+	groupIndices = b2ParticleSystem_GetGroupIndices( systemId );
+	count = b2ParticleSystem_GetParticleCount( systemId );
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( groupIndices[i] == smallId.index1 - 1 )
+		{
+			b2ParticleSystem_DestroyParticle( systemId, i );
+		}
+	}
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	ENSURE( b2ParticleGroup_IsValid( smallId ) == false );
+
+	// System destruction
+	b2ParticleSystemId otherId = CreateSystem( worldId, 0.05f );
+	CreateBlock( otherId, (b2Vec2){ 0.0f, 1.0f }, 0.3f, 0.3f );
+	b2DestroyParticleSystem( systemId );
+	ENSURE( b2ParticleSystem_IsValid( systemId ) == false );
+	ENSURE( b2ParticleGroup_IsValid( pointsGroupId ) == false );
+	ENSURE( b2ParticleSystem_IsValid( otherId ) );
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+	// The slot is reused with a new generation
+	b2ParticleSystemId thirdId = CreateSystem( worldId, 0.1f );
+	ENSURE( thirdId.index1 == systemId.index1 && thirdId.generation != systemId.generation );
+	CreateBlock( thirdId, (b2Vec2){ 1.0f, 1.0f }, 0.3f, 0.3f );
+	b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+	// World teardown with live systems and groups
+	b2DestroyWorld( worldId );
+	ENSURE( b2ParticleSystem_IsValid( otherId ) == false );
+	ENSURE( b2GetByteCount() == byteCount );
+
+	return 0;
+}
+
+typedef struct PoolStats
+{
+	bool finite;
+	bool inside;
+	float meanSpeed;
+	float maxSpeed;
+	float meanHeight;
+} PoolStats;
+
+static PoolStats ComputePoolStats( b2ParticleSystemId systemId, float halfWidth, float height, float tolerance )
+{
+	PoolStats stats = { true, true, 0.0f, 0.0f, 0.0f };
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+	const b2Vec2* velocities = b2ParticleSystem_GetVelocities( systemId );
+	for ( int i = 0; i < count; ++i )
+	{
+		b2Vec2 p = positions[i];
+		b2Vec2 v = velocities[i];
+		if ( b2IsValidVec2( p ) == false || b2IsValidVec2( v ) == false )
+		{
+			stats.finite = false;
+			continue;
+		}
+
+		if ( p.x < -halfWidth - tolerance || halfWidth + tolerance < p.x || p.y < -tolerance ||
+			 height + tolerance < p.y )
+		{
+			stats.inside = false;
+		}
+
+		float speed = b2Length( v );
+		stats.meanSpeed += speed;
+		stats.maxSpeed = b2MaxFloat( stats.maxSpeed, speed );
+		stats.meanHeight += p.y;
+	}
+
+	if ( count > 0 )
+	{
+		stats.meanSpeed /= count;
+		stats.meanHeight /= count;
+	}
+
+	return stats;
+}
+
+// Particles in a closed static box stay inside, stay finite and settle.
+static int ParticlePoolTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+
+	float halfWidth = 2.0f;
+	float height = 4.0f;
+	float radius = 0.05f;
+	CreateContainer( worldId, halfWidth, height );
+
+	b2ParticleSystemId systemId = CreateSystem( worldId, radius );
+
+	// A dam break against the left wall
+	CreateBlock( systemId, (b2Vec2){ -1.2f, 1.3f }, 0.75f, 1.25f );
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	ENSURE( count > 500 );
+
+	for ( int i = 0; i < 600; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		if ( i % 100 == 0 )
+		{
+			PoolStats stats = ComputePoolStats( systemId, halfWidth, height, 2.0f * radius );
+			ENSURE( stats.finite );
+			ENSURE( stats.inside );
+		}
+	}
+
+	PoolStats stats = ComputePoolStats( systemId, halfWidth, height, 2.0f * radius );
+	ENSURE( stats.finite );
+	ENSURE( stats.inside );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == count );
+
+	// Settled: small kinetic energy
+	ENSURE( stats.meanSpeed < 0.05f );
+	ENSURE( stats.maxSpeed < 0.5f );
+
+	// The column spread over the floor
+	ENSURE( stats.meanHeight < 0.6f );
+
+	ENSURE( b2ParticleSystem_GetContactCount( systemId ) > count );
+	ENSURE( b2ParticleSystem_GetBodyContactCount( systemId ) > 0 );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
+typedef struct CouplingResult
+{
+	float boxHeight;
+	float meanParticleHeight;
+	float centerHeight;
+	float sideHeight;
+	int boxContactCount;
+} CouplingResult;
+
+static CouplingResult RunCoupling( bool withParticles, bool withBox )
+{
+	CouplingResult result = { 0 };
+
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+
+	float halfWidth = 1.5f;
+	CreateContainer( worldId, halfWidth, 4.0f );
+
+	b2ParticleSystemId systemId = b2_nullParticleSystemId;
+	if ( withParticles )
+	{
+		systemId = CreateSystem( worldId, 0.05f );
+		CreateBlock( systemId, (b2Vec2){ 0.0f, 0.6f }, halfWidth - 0.05f, 0.55f );
+	}
+
+	b2BodyId bodyId = b2_nullBodyId;
+	b2ShapeId shapeId = b2_nullShapeId;
+	if ( withBox )
+	{
+		b2BodyDef bodyDef = b2DefaultBodyDef();
+		bodyDef.type = b2_dynamicBody;
+		bodyDef.position = (b2Pos){ 0.0f, 2.0f };
+		bodyId = b2CreateBody( worldId, &bodyDef );
+		b2ShapeDef shapeDef = b2DefaultShapeDef();
+		shapeDef.density = 0.4f;
+		b2Polygon box = b2MakeBox( 0.4f, 0.15f );
+		shapeId = b2CreatePolygonShape( bodyId, &shapeDef, &box );
+	}
+
+	for ( int i = 0; i < 360; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	}
+
+	if ( withBox )
+	{
+		result.boxHeight = (float)b2Body_GetPosition( bodyId ).y;
+	}
+
+	if ( withParticles )
+	{
+		PoolStats stats = ComputePoolStats( systemId, halfWidth, 4.0f, 0.1f );
+		result.meanParticleHeight = stats.meanHeight;
+
+		// Mean height of the particles under the box footprint and beside it
+		int count = b2ParticleSystem_GetParticleCount( systemId );
+		const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+		int centerCount = 0, sideCount = 0;
+		for ( int i = 0; i < count; ++i )
+		{
+			if ( fabsf( positions[i].x ) < 0.3f )
+			{
+				result.centerHeight += positions[i].y;
+				centerCount += 1;
+			}
+			else if ( fabsf( positions[i].x ) > 0.6f )
+			{
+				result.sideHeight += positions[i].y;
+				sideCount += 1;
+			}
+		}
+		result.centerHeight /= b2MaxFloat( 1.0f, (float)centerCount );
+		result.sideHeight /= b2MaxFloat( 1.0f, (float)sideCount );
+
+		const b2ParticleBodyContact* contacts = b2ParticleSystem_GetBodyContacts( systemId );
+		int contactCount = b2ParticleSystem_GetBodyContactCount( systemId );
+		for ( int i = 0; i < contactCount; ++i )
+		{
+			if ( withBox && B2_ID_EQUALS( contacts[i].shapeId, shapeId ) )
+			{
+				result.boxContactCount += 1;
+			}
+		}
+	}
+
+	b2DestroyWorld( worldId );
+	return result;
+}
+
+// A light dynamic box is supported by a pool, and displaces the particles.
+static int ParticleBodyCouplingTest( void )
+{
+	CouplingResult dry = RunCoupling( false, true );
+	CouplingResult pool = RunCoupling( true, false );
+	CouplingResult wet = RunCoupling( true, true );
+
+	printf( "  box height: dry %g wet %g, mean particle height: pool %g wet %g, center %g %g, side %g %g, box contacts "
+			"%d\n",
+			dry.boxHeight, wet.boxHeight, pool.meanParticleHeight, wet.meanParticleHeight, pool.centerHeight,
+			wet.centerHeight, pool.sideHeight, wet.sideHeight, wet.boxContactCount );
+
+	// Without particles the box rests on the floor
+	ENSURE_SMALL( dry.boxHeight - 0.15f, 0.05f );
+
+	// With particles the box floats on the pool
+	ENSURE( wet.boxHeight > dry.boxHeight + 0.3f );
+	ENSURE( wet.boxContactCount > 0 );
+
+	// Reaction: the box pushes the particles under it down and the particles beside it up
+	ENSURE( wet.centerHeight < pool.centerHeight - 0.01f );
+	ENSURE( wet.sideHeight > pool.sideHeight + 0.003f );
+
+	return 0;
+}
+
+// Fast particles do not tunnel through thin static walls.
+static int RunTunnel( float radius, bool segment )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	worldDef.gravity = b2Vec2_zero;
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	if ( segment )
+	{
+		b2Segment wall = { { 0.0f, -5.0f }, { 0.0f, 5.0f } };
+		b2CreateSegmentShape( groundId, &shapeDef, &wall );
+	}
+	else
+	{
+		b2Polygon wall = b2MakeBox( 0.005f, 5.0f );
+		b2CreatePolygonShape( groundId, &shapeDef, &wall );
+	}
+
+	b2ParticleSystemId systemId = CreateSystem( worldId, radius );
+
+	// Particles approach at many offsets so they reach the wall at every phase of a step
+	TestRandom random = { 7 };
+	int count = 400;
+	for ( int i = 0; i < count; ++i )
+	{
+		b2ParticleDef particleDef = b2DefaultParticleDef();
+		particleDef.position = (b2Vec2){ RandomFloat( &random, -3.0f, -0.5f ), RandomFloat( &random, -4.0f, 4.0f ) };
+		particleDef.velocity = (b2Vec2){ RandomFloat( &random, 50.0f, 200.0f ), RandomFloat( &random, -5.0f, 5.0f ) };
+		b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	}
+
+	int crossed = 0;
+	for ( int step = 0; step < 120; ++step )
+	{
+		// Keep pushing the particles into the wall
+		int n = b2ParticleSystem_GetParticleCount( systemId );
+		b2ParticleSystem_ApplyForceRange( systemId, 0, n, (b2Vec2){ 100.0f * n, 0.0f } );
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+		for ( int i = 0; i < n; ++i )
+		{
+			if ( positions[i].x > 0.0f && fabsf( positions[i].y ) < 5.0f )
+			{
+				crossed += 1;
+			}
+		}
+	}
+
+	b2DestroyWorld( worldId );
+
+	if ( crossed > 0 )
+	{
+		printf( "  radius=%g segment=%d crossed=%d\n", radius, segment, crossed );
+	}
+
+	return crossed;
+}
+
+static int ParticleTunnelTest( void )
+{
+	ENSURE( RunTunnel( 0.05f, true ) == 0 );
+	ENSURE( RunTunnel( 0.05f, false ) == 0 );
+	ENSURE( RunTunnel( 0.25f, true ) == 0 );
+	ENSURE( RunTunnel( 0.25f, false ) == 0 );
+	return 0;
+}
+
+// A dam break with a few dynamic bodies, hashed after the given steps.
+static uint32_t RunParticleScene( int workerCount, int stepCount, int iterationCount, int* stripCount )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	worldDef.workerCount = workerCount;
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+
+	float halfWidth = 4.0f;
+	CreateContainer( worldId, halfWidth, 4.0f );
+
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = 0.03f;
+	systemDef.iterationCount = iterationCount;
+	b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
+	CreateBlock( systemId, (b2Vec2){ -1.5f, 1.5f }, 2.45f, 1.45f );
+
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = b2_dynamicBody;
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	shapeDef.density = 0.5f;
+
+	b2BodyId bodyIds[3];
+	bodyDef.position = (b2Pos){ 1.0f, 1.0f };
+	bodyIds[0] = b2CreateBody( worldId, &bodyDef );
+	b2Polygon box = b2MakeBox( 0.3f, 0.2f );
+	b2CreatePolygonShape( bodyIds[0], &shapeDef, &box );
+
+	bodyDef.position = (b2Pos){ 2.0f, 2.0f };
+	bodyIds[1] = b2CreateBody( worldId, &bodyDef );
+	b2Circle circle = { { 0.0f, 0.0f }, 0.25f };
+	b2CreateCircleShape( bodyIds[1], &shapeDef, &circle );
+
+	bodyDef.position = (b2Pos){ -2.5f, 3.2f };
+	bodyIds[2] = b2CreateBody( worldId, &bodyDef );
+	b2Capsule capsule = { { -0.3f, 0.0f }, { 0.3f, 0.0f }, 0.1f };
+	b2CreateCapsuleShape( bodyIds[2], &shapeDef, &capsule );
+
+	for ( int i = 0; i < stepCount; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	}
+
+	// Enough strips for the colored stages to run concurrently
+	*stripCount = b2GetParticleSystemFromId( systemId )->strips.count;
+
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	uint32_t hash = B2_HASH_INIT;
+	hash = b2Hash( hash, (const uint8_t*)b2ParticleSystem_GetPositions( systemId ), count * (int)sizeof( b2Vec2 ) );
+	hash = b2Hash( hash, (const uint8_t*)b2ParticleSystem_GetVelocities( systemId ), count * (int)sizeof( b2Vec2 ) );
+	hash = b2Hash( hash, (const uint8_t*)b2ParticleSystem_GetContacts( systemId ),
+				   b2ParticleSystem_GetContactCount( systemId ) * (int)sizeof( b2ParticleContact ) );
+	for ( int i = 0; i < 3; ++i )
+	{
+		b2WorldTransform xf = b2Body_GetTransform( bodyIds[i] );
+		hash = b2Hash( hash, (const uint8_t*)&xf, sizeof( xf ) );
+	}
+
+	b2DestroyWorld( worldId );
+	return hash;
+}
+
+// Bitwise determinism across worker counts
+static int ParticleDeterminismTest( void )
+{
+	int stepCount = 200;
+	for ( int iterationCount = 1; iterationCount <= 2; ++iterationCount )
+	{
+		int stripCount = 0;
+		uint32_t reference = RunParticleScene( 1, stepCount, iterationCount, &stripCount );
+		printf( "  iterations=%d strips=%d hash=0x%08X\n", iterationCount, stripCount, reference );
+		ENSURE( stripCount >= 6 );
+
+		int workerCounts[] = { 2, 4, 8 };
+		for ( int i = 0; i < ARRAY_COUNT( workerCounts ); ++i )
+		{
+			uint32_t hash = RunParticleScene( workerCounts[i], stepCount, iterationCount, &stripCount );
+			if ( hash != reference )
+			{
+				printf( "  iterations=%d workers=%d hash=0x%08X reference=0x%08X\n", iterationCount, workerCounts[i],
+						hash, reference );
+			}
+			ENSURE( hash == reference );
+		}
+	}
+
+	return 0;
+}
+
+// Generate a cloud: uniform points, a dense cluster, coincident points and points on cell boundaries.
+static void CreateCloud( b2ParticleSystemId systemId, float extent, float diameter, int count, uint32_t seed )
+{
+	TestRandom random = { seed };
+	b2ParticleDef particleDef = b2DefaultParticleDef();
+	for ( int i = 0; i < count; ++i )
+	{
+		int kind = i % 10;
+		if ( kind < 6 )
+		{
+			particleDef.position =
+				(b2Vec2){ RandomFloat( &random, -extent, extent ), RandomFloat( &random, -extent, extent ) };
+		}
+		else if ( kind < 8 )
+		{
+			particleDef.position = (b2Vec2){ RandomFloat( &random, -3.0f * diameter, 3.0f * diameter ),
+											 RandomFloat( &random, 0.0f, 2.0f * diameter ) };
+		}
+		else if ( kind == 8 )
+		{
+			// on cell boundaries
+			float x = diameter * (float)(int)RandomFloat( &random, -10.0f, 10.0f );
+			float y = diameter * (float)(int)RandomFloat( &random, -10.0f, 10.0f );
+			particleDef.position = (b2Vec2){ x, y };
+		}
+		// kind 9 repeats the previous position: coincident particles
+
+		b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	}
+}
+
+// Run the contact finder of one iteration directly
+static void FindContacts( b2WorldId worldId, b2ParticleSystemId systemId )
+{
+	b2World* world = b2GetWorldFromId( worldId );
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	b2ParticleStepContext context = { 0 };
+	context.world = world;
+	context.system = system;
+
+	b2SortParticles( world, system );
+	int stripCount = system->strips.count;
+	b2FindParticleContactsStage( system, &context, 0, stripCount, 0 );
+	b2FindParticleBodyContactsStage( system, &context, 0, stripCount, 0 );
+	b2MergeParticleContactsStage( system, &context, 0, stripCount, 0 );
+}
+
+static int CheckLayout( b2WorldId worldId, b2ParticleSystemId systemId )
+{
+	b2World* world = b2GetWorldFromId( worldId );
+	B2_UNUSED( world );
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	ENSURE( b2ValidateParticleLayout( system ) );
+
+	const uint32_t* keys = system->keys;
+	int minorBits = system->minorBits;
+	int stripCount = system->strips.count;
+	for ( int s = 0; s < stripCount; ++s )
+	{
+		const b2ParticleStrip* strip = system->strips.data + s;
+
+		// all strips but the last hold at least the target
+		ENSURE( s == stripCount - 1 || strip->end - strip->start >= B2_PARTICLE_STRIP_TARGET );
+
+		// strips end on a row boundary
+		ENSURE( strip->end == system->count ||
+				( keys[strip->end] >> minorBits ) != ( keys[strip->end - 1] >> minorBits ) );
+	}
+
+	return 0;
+}
+
+// Sort invariants: keys non-decreasing, strips hold whole rows, every contact (a, b) has b in the same
+// or the next row and in the same or the next strip.
+static int ParticleSortTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 4.0f, 4.0f );
+
+	b2ParticleSystemId systemId = CreateSystem( worldId, 0.05f );
+	CreateCloud( systemId, 3.5f, 0.1f, 8000, 42 );
+	FindContacts( worldId, systemId );
+	ENSURE( b2GetParticleSystemFromId( systemId )->strips.count > 2 );
+	ENSURE( CheckLayout( worldId, systemId ) == 0 );
+
+	// The layout of a stepped system, contacts refer to the last iteration
+	CreateBlock( systemId, (b2Vec2){ 0.0f, 2.0f }, 1.0f, 1.0f );
+	for ( int i = 0; i < 30; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		ENSURE( CheckLayout( worldId, systemId ) == 0 );
+	}
+
+	// Sorting sorted particles is the identity
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	b2Vec2* before = malloc( count * sizeof( b2Vec2 ) );
+	FindContacts( worldId, systemId );
+	memcpy( before, b2ParticleSystem_GetPositions( systemId ), count * sizeof( b2Vec2 ) );
+	FindContacts( worldId, systemId );
+	ENSURE( memcmp( before, b2ParticleSystem_GetPositions( systemId ), count * sizeof( b2Vec2 ) ) == 0 );
+	free( before );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
+static int CompareWithBruteForce( float radius, float extent, int count, uint32_t seed )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	b2ParticleSystemId systemId = CreateSystem( worldId, radius );
+	float diameter = 2.0f * radius;
+	CreateCloud( systemId, extent, diameter, count, seed );
+
+	FindContacts( worldId, systemId );
+	ENSURE( CheckLayout( worldId, systemId ) == 0 );
+
+	const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+	const uint32_t* flags = b2ParticleSystem_GetFlags( systemId );
+	const b2ParticleContact* contacts = b2ParticleSystem_GetContacts( systemId );
+	int contactCount = b2ParticleSystem_GetContactCount( systemId );
+
+	// The contacts are emitted in (a, b) lexicographic order. Strictly increasing means no duplicates.
+	for ( int k = 1; k < contactCount; ++k )
+	{
+		const b2ParticleContact* c0 = contacts + k - 1;
+		const b2ParticleContact* c1 = contacts + k;
+		ENSURE( c0->indexA < c1->indexA || ( c0->indexA == c1->indexA && c0->indexB < c1->indexB ) );
+	}
+
+	// O(n^2) reference in the same order, with the same arithmetic
+	b2ParticleContact reference;
+	int k = 0;
+	for ( int a = 0; a < count; ++a )
+	{
+		for ( int b = a + 1; b < count; ++b )
+		{
+			if ( b2ParticleContactRun( positions, flags, a, b, b + 1, diameter, &reference ) == 0 )
+			{
+				continue;
+			}
+
+			ENSURE( k < contactCount );
+			const b2ParticleContact* contact = contacts + k;
+			ENSURE( contact->indexA == reference.indexA && contact->indexB == reference.indexB );
+			ENSURE( contact->weight == reference.weight );
+			ENSURE( contact->normal.x == reference.normal.x && contact->normal.y == reference.normal.y );
+			ENSURE( contact->flags == reference.flags );
+			ENSURE( -1e-6f <= contact->weight && contact->weight <= 1.0f );
+			k += 1;
+		}
+	}
+
+	ENSURE( k == contactCount );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
+// The contact finder misses nothing and emits no duplicates.
+static int ParticleContactBruteForceTest( void )
+{
+	ENSURE( CompareWithBruteForce( 0.1f, 5.0f, 3000, 1 ) == 0 );
+	ENSURE( CompareWithBruteForce( 0.05f, 2.0f, 4000, 2 ) == 0 );
+
+	// Far from the system origin, the cells are still exact
+	ENSURE( CompareWithBruteForce( 0.01f, 30.0f, 3000, 3 ) == 0 );
+
+	// A huge extent forces the major coordinate to be clamped
+	ENSURE( CompareWithBruteForce( 0.0005f, 2000.0f, 3000, 4 ) == 0 );
+	return 0;
+}
+
+static int ParticleShapeDistanceTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+
+	b2Circle circle = { { 1.0f, 0.0f }, 0.5f };
+	b2ShapeId circleId = b2CreateCircleShape( bodyId, &shapeDef, &circle );
+	b2Capsule capsule = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, 0.25f };
+	b2ShapeId capsuleId = b2CreateCapsuleShape( bodyId, &shapeDef, &capsule );
+	b2Segment segment = { { -1.0f, 0.0f }, { 1.0f, 0.0f } };
+	b2ShapeId segmentId = b2CreateSegmentShape( bodyId, &shapeDef, &segment );
+	b2Polygon box = b2MakeRoundedBox( 1.0f, 1.0f, 0.1f );
+	b2ShapeId boxId = b2CreatePolygonShape( bodyId, &shapeDef, &box );
+
+	b2World* world = b2GetWorldFromId( worldId );
+	b2Transform xf = { { 0.0f, 2.0f }, b2MakeRot( 0.5f * B2_PI ) };
+	float d;
+	b2Vec2 n;
+
+	// circle center at (0, 3)
+	b2ParticleShapeDistance( world->shapes.data + circleId.index1 - 1, xf, (b2Vec2){ 0.0f, 4.0f }, &d, &n );
+	ENSURE_SMALL( d - 0.5f, 1e-5f );
+	ENSURE_SMALL( n.y - 1.0f, 1e-5f );
+
+	// capsule along y from (0, 1) to (0, 3)
+	b2ParticleShapeDistance( world->shapes.data + capsuleId.index1 - 1, xf, (b2Vec2){ 1.0f, 2.5f }, &d, &n );
+	ENSURE_SMALL( d - 0.75f, 1e-5f );
+	ENSURE_SMALL( n.x - 1.0f, 1e-5f );
+	b2ParticleShapeDistance( world->shapes.data + capsuleId.index1 - 1, xf, (b2Vec2){ 0.0f, 4.0f }, &d, &n );
+	ENSURE_SMALL( d - 0.75f, 1e-5f );
+	ENSURE_SMALL( n.y - 1.0f, 1e-5f );
+
+	b2ParticleShapeDistance( world->shapes.data + segmentId.index1 - 1, xf, (b2Vec2){ -0.5f, 2.0f }, &d, &n );
+	ENSURE_SMALL( d - 0.5f, 1e-5f );
+	ENSURE_SMALL( n.x + 1.0f, 1e-5f );
+
+	// rounded box of half width 1.1 centered at (0, 2)
+	b2ParticleShapeDistance( world->shapes.data + boxId.index1 - 1, xf, (b2Vec2){ 2.0f, 2.0f }, &d, &n );
+	ENSURE_SMALL( d - 0.9f, 1e-5f );
+	ENSURE_SMALL( n.x - 1.0f, 1e-5f );
+
+	// inside: negative distance
+	b2ParticleShapeDistance( world->shapes.data + boxId.index1 - 1, xf, (b2Vec2){ 0.0f, 2.8f }, &d, &n );
+	ENSURE_SMALL( d + 0.3f, 1e-5f );
+	ENSURE_SMALL( n.y - 1.0f, 1e-5f );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
+// Particles far from the world origin in large world mode use a system origin.
+static int ParticleOriginTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+
+#if defined( BOX2D_DOUBLE_PRECISION )
+	b2Pos origin = { 1.0e7, -3.0e6 };
+#else
+	b2Pos origin = { 100.0f, -50.0f };
+#endif
+
+	// A container and a dynamic box at the origin
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.position = origin;
+	b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	b2Polygon floor = b2MakeOffsetBox( 1.5f, 0.25f, (b2Vec2){ 0.0f, -0.25f }, b2Rot_identity );
+	b2Polygon left = b2MakeOffsetBox( 0.25f, 1.0f, (b2Vec2){ -1.25f, 1.0f }, b2Rot_identity );
+	b2Polygon right = b2MakeOffsetBox( 0.25f, 1.0f, (b2Vec2){ 1.25f, 1.0f }, b2Rot_identity );
+	b2CreatePolygonShape( groundId, &shapeDef, &floor );
+	b2CreatePolygonShape( groundId, &shapeDef, &left );
+	b2CreatePolygonShape( groundId, &shapeDef, &right );
+
+	bodyDef.type = b2_dynamicBody;
+	bodyDef.position = b2OffsetPos( origin, (b2Vec2){ 0.0f, 1.5f } );
+	b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+	shapeDef.density = 0.5f;
+	b2Polygon box = b2MakeBox( 0.2f, 0.1f );
+	b2CreatePolygonShape( bodyId, &shapeDef, &box );
+
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = 0.05f;
+	systemDef.origin = origin;
+	b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
+	CreateBlock( systemId, (b2Vec2){ 0.0f, 0.5f }, 0.95f, 0.45f );
+
+	for ( int i = 0; i < 240; ++i )
+	{
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+	}
+
+	// The particles rest on the floor, relative to the origin
+	int count = b2ParticleSystem_GetParticleCount( systemId );
+	const b2Vec2* positions = b2ParticleSystem_GetPositions( systemId );
+	float minY = FLT_MAX, maxY = -FLT_MAX, minX = FLT_MAX, maxX = -FLT_MAX;
+	for ( int i = 0; i < count; ++i )
+	{
+		minY = b2MinFloat( minY, positions[i].y );
+		maxY = b2MaxFloat( maxY, positions[i].y );
+		minX = b2MinFloat( minX, positions[i].x );
+		maxX = b2MaxFloat( maxX, positions[i].x );
+	}
+
+	if ( minY < -0.1f || maxY > 1.0f )
+	{
+		printf( "  x [%g %g] y [%g %g]\n", minX, maxX, minY, maxY );
+	}
+
+	ENSURE( minY > -0.1f && maxY < 1.0f );
+	ENSURE( minX > -1.1f && maxX < 1.1f );
+
+	// The box floats
+	b2Vec2 boxPosition = b2SubPos( b2Body_GetPosition( bodyId ), origin );
+	ENSURE( boxPosition.y > 0.3f && boxPosition.y < 1.0f );
+
+	ENSURE( b2ParticleSystem_GetBodyContactCount( systemId ) > 0 );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
+int ParticleTest( void )
+{
+	RUN_SUBTEST( ParticleLifecycleTest );
+	RUN_SUBTEST( ParticleShapeDistanceTest );
+	RUN_SUBTEST( ParticleSortTest );
+	RUN_SUBTEST( ParticleContactBruteForceTest );
+	RUN_SUBTEST( ParticlePoolTest );
+	RUN_SUBTEST( ParticleBodyCouplingTest );
+	RUN_SUBTEST( ParticleTunnelTest );
+	RUN_SUBTEST( ParticleOriginTest );
+	RUN_SUBTEST( ParticleDeterminismTest );
+	return 0;
+}

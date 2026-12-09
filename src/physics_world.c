@@ -72,6 +72,17 @@ b2World* b2GetWorld( int index )
 	return world;
 }
 
+// Get a world slot without validation, for id validation outside this file. NULL if out of range.
+b2World* b2TryGetWorld( int index )
+{
+	if ( index < 0 || B2_MAX_WORLDS <= index )
+	{
+		return NULL;
+	}
+
+	return b2_worlds + index;
+}
+
 b2World* b2GetWorldLocked( int index )
 {
 	B2_ASSERT( 0 <= index && index < B2_MAX_WORLDS );
@@ -249,6 +260,8 @@ b2WorldId b2CreateWorld( const b2WorldDef* def )
 	b2Array_CreateN( world->jointEvents, 4 );
 	world->endEventArrayIndex = 0;
 
+	b2CreateParticleWorld( world );
+
 	world->stepIndex = 0;
 	world->splitIslandId = B2_NULL_INDEX;
 	world->gravity = def->gravity;
@@ -363,6 +376,8 @@ void b2DestroyWorld( b2WorldId worldId )
 	b2DestroyBitSet( &world->debugIslandSet );
 
 	b2DestroyWorkerContexts( world );
+
+	b2DestroyParticleWorld( world );
 
 	b2Array_Destroy( world->bodyMoveEvents );
 	b2Array_Destroy( world->sensorBeginEvents );
@@ -1065,6 +1080,18 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 		switch ( context->phase )
 		{
 			case b2_stepBegin:
+				context->phase = b2_stepParticles;
+				context->particleTicks = b2GetTicks();
+				b2BeginParticles( world );
+				break;
+
+			case b2_stepParticles:
+				if ( b2AdvanceParticles( world ) )
+				{
+					break;
+				}
+
+				world->profile.particles = b2GetMilliseconds( context->particleTicks );
 				context->phase = b2_stepCrossPairs;
 				context->pairTicks = b2GetTicks();
 				context->pairsUpdated = b2BeginPairs( world );
@@ -1349,6 +1376,14 @@ void b2World_Step( b2WorldId worldId, float timeStep, int subStepCount )
 	{
 		switch ( world->stepContext->phase )
 		{
+			case b2_stepParticles:
+			{
+				b2TracyCZoneNC( particles, "Particles", b2_colorDeepSkyBlue, true );
+				b2RunTaskBatch( &driver, batch );
+				b2TracyCZoneEnd( particles );
+			}
+			break;
+
 			case b2_stepCrossPairs:
 			case b2_stepSelfPairs:
 			{
@@ -1836,6 +1871,11 @@ void b2World_Draw( b2WorldId worldId, b2DebugDraw* draw )
 			// Clear the smallest set bit
 			word = word & ( word - 1 );
 		}
+	}
+
+	if ( draw->drawParticles )
+	{
+		b2DrawParticleSystems( world, draw );
 	}
 }
 
@@ -2436,6 +2476,7 @@ b2Counters b2World_GetCounters( b2WorldId worldId )
 		s.awakeContactCount += color->contactSims.count;
 	}
 	s.awakeContactCount += world->solverSets.data[b2_awakeSet].contactSims.count;
+	s.particleCount = b2GetTotalParticleCount( world );
 
 	return s;
 }

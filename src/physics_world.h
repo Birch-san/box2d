@@ -11,6 +11,7 @@ typedef struct b2Recording b2Recording;
 #include "constraint_graph.h"
 #include "container.h"
 #include "id_pool.h"
+#include "particle_system.h"
 #include "sensor.h"
 #include "shape.h"
 #include "solver_set.h"
@@ -139,6 +140,13 @@ typedef struct b2World
 	b2Array( b2ContactHitEvent ) contactHitEvents;
 	b2Array( b2JointEvent ) jointEvents;
 
+	// Particle systems and groups, see particle_system.h
+	b2IdPool particleSystemIdPool;
+	b2Array( b2ParticleSystem ) particleSystems;
+	b2IdPool particleGroupIdPool;
+	b2Array( b2ParticleGroup ) particleGroups;
+	b2ParticleStepContext particleStepContext;
+
 	// todo consider deferred waking and impulses to make it possible
 	// to apply forces and impulses from multiple threads
 	// impulses must be deferred because sleeping bodies have no velocity state
@@ -223,6 +231,7 @@ typedef struct b2World
 b2World* b2GetWorldFromId( b2WorldId id );
 b2World* b2GetWorld( int index );
 b2World* b2GetWorldLocked( int index );
+b2World* b2TryGetWorld( int index );
 
 // Union of the broad-phase root bounds across all body types. Returns false when no tree holds a
 // proxy, so callers don't fold an empty world's origin into a running bounds.

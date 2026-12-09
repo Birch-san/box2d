@@ -69,6 +69,7 @@ typedef enum b2StepPhase
 {
 	b2_stepIdle,
 	b2_stepBegin,
+	b2_stepParticles,
 	b2_stepCrossPairs,
 	b2_stepSelfPairs,
 	b2_stepCollide,
@@ -219,6 +220,7 @@ typedef struct b2StepContext
 	uint64_t transformTicks;
 	uint64_t bulletTicks;
 	uint64_t sensorTicks;
+	uint64_t particleTicks;
 
 	int awakeBodyCount;
 	int collideContactCount;

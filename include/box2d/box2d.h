@@ -1719,3 +1719,5 @@ B2_API int b2Replay_GetBodyCount( const b2Replay* player );
 B2_API b2BodyId b2Replay_GetBodyId( const b2Replay* player, int index );
 
 /** @} */
+
+#include "particle.h"

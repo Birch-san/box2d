@@ -43,6 +43,13 @@ set(BOX2D_SOURCE_FILES
 	motor_joint.c
 	mover_joint.c
 	mover.c
+	particle_contact.c
+	particle_group.c
+	particle_solve.c
+	particle_sort.c
+	particle_step.c
+	particle_system.c
+	particle_system.h
 	physics_world.c
 	physics_world.h
 	platform.h
@@ -89,6 +96,7 @@ set(BOX2D_API_FILES
 	../include/box2d/id.h
 	../include/box2d/math_functions.h
 	../include/box2d/math_types.h
+	../include/box2d/particle.h
 	../include/box2d/types.h
 )
 
