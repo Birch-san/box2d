@@ -23,8 +23,11 @@ typedef struct b2BodyState b2BodyState;
 typedef struct b2Shape b2Shape;
 typedef struct b2World b2World;
 
-// Minimum number of particles per strip. Strips hold whole grid rows.
+// Minimum number of particles per strip. Strips hold whole grid rows. The strip partition sets the
+// order of the colored stages, so changing it changes results (deterministically).
+#ifndef B2_PARTICLE_STRIP_TARGET
 #define B2_PARTICLE_STRIP_TARGET 1024
+#endif
 
 // LiquidFun tuning constants (b2_common.h)
 #define B2_PARTICLE_STRIDE 0.75f
@@ -236,8 +239,10 @@ typedef void b2ParticleStageFcn( b2ParticleSystem* system, b2ParticleStepContext
 // A parallel loop over [start, end) used by serial stages, see b2ParticleParallelFor
 typedef void b2ParticleRangeFcn( void* context, int start, int end, int workerIndex );
 
-// Strips per claimed block for per strip and colored stages
+// Strips per claimed block for per strip and colored stages. Does not change results.
+#ifndef B2_PARTICLE_STRIPS_PER_BLOCK
 #define B2_PARTICLE_STRIPS_PER_BLOCK 1
+#endif
 
 // A system with fewer particles than this per task uses fewer tasks
 #define B2_PARTICLE_PARTICLES_PER_TASK B2_PARTICLE_STRIP_TARGET

@@ -924,6 +924,98 @@ static int ParticleContactBruteForceTest( void )
 	return 0;
 }
 
+// Body contacts are culled per row against the candidate boxes. Compare each strip with the unculled
+// loop over all strip particles and all candidates, which must give the same contacts in the same order.
+static int ParticleBodyContactCullingTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	CreateContainer( worldId, 4.0f, 4.0f );
+
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	for ( int i = 0; i < 12; ++i )
+	{
+		bodyDef.type = i % 3 == 0 ? b2_staticBody : b2_dynamicBody;
+		bodyDef.position = (b2Pos){ -3.0f + 0.5f * i, 0.5f + 0.25f * ( i % 5 ) };
+		bodyDef.rotation = b2MakeRot( 0.3f * i );
+		b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+		if ( i % 4 == 0 )
+		{
+			b2Circle circle = { { 0.0f, 0.0f }, 0.2f };
+			b2CreateCircleShape( bodyId, &shapeDef, &circle );
+		}
+		else if ( i % 4 == 1 )
+		{
+			b2Polygon box = b2MakeBox( 0.3f, 0.1f );
+			b2CreatePolygonShape( bodyId, &shapeDef, &box );
+		}
+		else if ( i % 4 == 2 )
+		{
+			b2Capsule capsule = { { -0.2f, 0.0f }, { 0.2f, 0.0f }, 0.1f };
+			b2CreateCapsuleShape( bodyId, &shapeDef, &capsule );
+		}
+		else
+		{
+			b2Segment segment = { { -0.3f, 0.0f }, { 0.3f, 0.1f } };
+			b2CreateSegmentShape( bodyId, &shapeDef, &segment );
+		}
+	}
+
+	b2ParticleSystemId systemId = CreateSystem( worldId, 0.03f );
+	CreateCloud( systemId, 3.9f, 0.06f, 20000, 7 );
+	FindContacts( worldId, systemId );
+
+	b2World* world = b2GetWorldFromId( worldId );
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	ENSURE( system->strips.count > 4 );
+
+	const b2Vec2* positions = system->buffers.positions;
+	float diameter = system->diameter;
+	int total = 0;
+	for ( int s = 0; s < system->strips.count; ++s )
+	{
+		const b2ParticleStrip* strip = system->strips.data + s;
+		const b2ParticleStripOutput* output = system->stripOutputs.data + s;
+		int k = 0;
+		for ( int a = strip->start; a < strip->end; ++a )
+		{
+			b2Vec2 p = positions[a];
+			for ( int c = 0; c < output->candidates.count; ++c )
+			{
+				const b2ParticleShapeCandidate* candidate = output->candidates.data + c;
+				b2AABB cb = candidate->box;
+				if ( p.x < cb.lowerBound.x || cb.upperBound.x < p.x || p.y < cb.lowerBound.y || cb.upperBound.y < p.y )
+				{
+					continue;
+				}
+
+				float d;
+				b2Vec2 n;
+				b2ParticleShapeDistance( world->shapes.data + candidate->shapeId, candidate->transform, p, &d, &n );
+				if ( d < diameter )
+				{
+					ENSURE( k < output->bodyContacts.count );
+					const b2ParticleBodyContact* contact = output->bodyContacts.data + k;
+					ENSURE( contact->particleIndex == a );
+					ENSURE( contact->shapeId.index1 == candidate->shapeId + 1 );
+					ENSURE( contact->weight == 1.0f - d * system->inverseDiameter );
+					k += 1;
+				}
+			}
+		}
+
+		ENSURE( k == output->bodyContacts.count );
+		total += k;
+	}
+
+	ENSURE( total > 100 );
+	ENSURE( total == b2ParticleSystem_GetBodyContactCount( systemId ) );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
 static int ParticleShapeDistanceTest( void )
 {
 	b2WorldDef worldDef = b2DefaultWorldDef();
@@ -1056,6 +1148,7 @@ int ParticleTest( void )
 	RUN_SUBTEST( ParticleSortTest );
 	RUN_SUBTEST( ParticlePermutationTest );
 	RUN_SUBTEST( ParticleContactBruteForceTest );
+	RUN_SUBTEST( ParticleBodyContactCullingTest );
 	RUN_SUBTEST( ParticlePoolTest );
 	RUN_SUBTEST( ParticleBodyCouplingTest );
 	RUN_SUBTEST( ParticleTunnelTest );
