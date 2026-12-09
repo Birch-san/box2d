@@ -167,6 +167,10 @@ typedef struct b2ParticleSystem
 	int majorAxis;
 	int minorBits;
 	uint32_t maxMajor;
+	uint32_t maxMinor;
+	double inverseCellSize;
+	double lowerMajorCell;
+	double lowerMinorCell;
 
 	// Start index of each non-empty row plus a sentinel
 	b2Array( int ) rowStarts;
