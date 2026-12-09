@@ -42,6 +42,8 @@ void SetDrawOrigin( Draw* draw, b2Pos origin );
 void DrawPoint( Draw* draw, b2Pos p, float size, b2HexColor color );
 void DrawLine( Draw* draw, b2Pos p1, b2Pos p2, b2HexColor color );
 void DrawCircle( Draw* draw, b2Pos center, float radius, b2HexColor color );
+void DrawParticles( Draw* draw, const b2Vec2* centers, b2Pos origin, float radius, const b2ParticleColor* colors,
+					int count, b2AABB bounds );
 void DrawCapsule( Draw* draw, b2Pos p1, b2Pos p2, float radius, b2HexColor color );
 void DrawPolygon( Draw* draw, b2WorldTransform transform, const b2Vec2* vertices, int vertexCount, b2HexColor color );
 void DrawSolidCircle( Draw* draw, b2WorldTransform transform, b2Vec2 center, float radius, b2HexColor color );

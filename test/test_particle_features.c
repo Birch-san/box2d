@@ -136,6 +136,7 @@ static GroupBox MeasureGroup( b2ParticleSystemId systemId, b2ParticleGroupId gro
 // Every scene of the samples app steps 200 frames without asserts and stays finite
 static int ParticleSceneTest( void )
 {
+	size_t byteCount = b2GetByteCount();
 	for ( int type = 0; type < e_particleSceneCount; ++type )
 	{
 		b2WorldDef worldDef = b2DefaultWorldDef();
@@ -156,6 +157,7 @@ static int ParticleSceneTest( void )
 				b2ParticleSystem_GetParticleCount( scene.systemId ), b2ParticleSystem_GetPairCount( scene.systemId ),
 				b2ParticleSystem_GetTriadCount( scene.systemId ), b2ParticleSystem_GetContactCount( scene.systemId ) );
 		b2DestroyWorld( worldId );
+		ENSURE( b2GetByteCount() == byteCount );
 	}
 	return 0;
 }
@@ -1229,6 +1231,13 @@ static int ParticleAccessTest( void )
 	ENSURE( b2ParticleSystem_GetParticlePosition( systemId, 0 ).x == 5.0f );
 	b2ParticleSystem_SetParticleVelocity( systemId, 0, (b2Vec2){ 1.0f, 2.0f } );
 	ENSURE( b2ParticleSystem_GetParticleVelocity( systemId, 0 ).y == 2.0f );
+
+	// A segment is stroked as a LiquidFun edge shape
+	b2Vec2 segment[2] = { { 0.0f, 2.0f }, { 1.0f, 2.0f } };
+	b2ParticleGroupDef strokeDef = b2DefaultParticleGroupDef();
+	strokeDef.shape = b2MakeProxy( segment, 2, 0.0f );
+	b2ParticleGroupId strokeId = b2CreateParticleGroup( systemId, &strokeDef );
+	ENSURE( b2ParticleGroup_GetParticleCount( strokeId ) == 14 );
 
 	// Tuning values
 	b2ParticleSystem_SetViscousStrength( systemId, 0.75f );

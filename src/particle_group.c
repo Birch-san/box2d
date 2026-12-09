@@ -147,6 +147,29 @@ static void b2CreateParticleForGroup( b2World* world, b2ParticleSystem* system, 
 	b2CreateParticleInternal( world, system, &particleDef, groupIndex );
 }
 
+// As LiquidFun CreateParticlesStrokeShapeForGroup, for a segment: a two point proxy without radius
+static void b2StrokeProxyForGroup( b2World* world, b2ParticleSystem* system, const b2ParticleGroupDef* def,
+								   b2Transform transform, int groupIndex )
+{
+	float stride = def->stride;
+	if ( stride == 0.0f )
+	{
+		stride = b2GetParticleStride( system );
+	}
+
+	b2Vec2 vertex1 = def->shape.points[0];
+	b2Vec2 vertex2 = def->shape.points[1];
+	b2Vec2 d = b2Sub( vertex2, vertex1 );
+	float edgeLength = b2Length( d );
+	float positionOnEdge = 0.0f;
+	while ( positionOnEdge < edgeLength )
+	{
+		b2Vec2 p = b2MulAdd( vertex1, positionOnEdge / edgeLength, d );
+		b2CreateParticleForGroup( world, system, def, transform, p, groupIndex );
+		positionOnEdge += stride;
+	}
+}
+
 // As LiquidFun CreateParticlesFillShapeForGroup
 static void b2FillProxyForGroup( b2World* world, b2ParticleSystem* system, const b2ParticleGroupDef* def,
 								 b2Transform transform, int groupIndex )
@@ -336,7 +359,12 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 	group->groupFlags = b2_particleGroupBeingCreated;
 	int groupIndex = group->id;
 
-	if ( def->shape.count > 0 )
+	if ( def->shape.count == 2 && def->shape.radius == 0.0f )
+	{
+		// LiquidFun edge shapes are stroked
+		b2StrokeProxyForGroup( world, system, def, transform, groupIndex );
+	}
+	else if ( def->shape.count > 0 )
 	{
 		b2FillProxyForGroup( world, system, def, transform, groupIndex );
 	}

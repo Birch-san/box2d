@@ -12,6 +12,7 @@
 #include "shaders_embedded.h"
 
 #include "box2d/constants.h"
+#include "box2d/particle.h"
 #include "box2d/math_functions.h"
 
 #include <assert.h>
@@ -539,11 +540,11 @@ typedef struct
 	GLint pixelScaleUniform;
 } CircleRender;
 
-CircleRender CreateCircles()
+static CircleRender CreateCircleRender( const char* vertexString, const char* fragmentString )
 {
 	CircleRender render = { 0 };
 	Array_CreateN( render.circles, CIRCLE_BATCH_SIZE );
-	render.programId = CreateProgramFromStrings( k_circle_vs, k_circle_fs );
+	render.programId = CreateProgramFromStrings( vertexString, fragmentString );
 	render.projectionUniform = glGetUniformLocation( render.programId, "projectionMatrix" );
 	render.pixelScaleUniform = glGetUniformLocation( render.programId, "pixelScale" );
 	int vertexAttribute = 0;
@@ -589,6 +590,17 @@ CircleRender CreateCircles()
 	glBindVertexArray( 0 );
 
 	return render;
+}
+
+CircleRender CreateCircles()
+{
+	return CreateCircleRender( k_circle_vs, k_circle_fs );
+}
+
+// Filled discs for particles
+static CircleRender CreateParticleRender()
+{
+	return CreateCircleRender( k_particle_vs, k_particle_fs );
 }
 
 void DestroyCircles( CircleRender* render )
@@ -1156,6 +1168,7 @@ typedef struct Draw
 	PointRender points;
 	LineRender lines;
 	CircleRender hollowCircles;
+	CircleRender particles;
 	SolidCircles circles;
 	Capsules capsules;
 	Polygons polygons;
@@ -1172,6 +1185,7 @@ Draw* CreateDraw( void )
 	draw->points = CreatePointDrawData();
 	draw->lines = CreateLineRender();
 	draw->hollowCircles = CreateCircles();
+	draw->particles = CreateParticleRender();
 	draw->circles = CreateSolidCircles();
 	draw->capsules = CreateCapsules();
 	draw->polygons = CreatePolygons();
@@ -1184,6 +1198,7 @@ void DestroyDraw( Draw* draw )
 	DestroyPointDrawData( &draw->points );
 	DestroyLineRender( &draw->lines );
 	DestroyCircles( &draw->hollowCircles );
+	DestroyCircles( &draw->particles );
 	DestroySolidCircles( &draw->circles );
 	DestroyCapsules( &draw->capsules );
 	DestroyPolygons( &draw->polygons );
@@ -1203,6 +1218,37 @@ void DrawPoint( Draw* draw, b2Pos p, float size, b2HexColor color )
 void DrawLine( Draw* draw, b2Pos p1, b2Pos p2, b2HexColor color )
 {
 	AddLine( &draw->lines, b2SubPos( p1, draw->origin ), b2SubPos( p2, draw->origin ), color );
+}
+
+void DrawParticles( Draw* draw, const b2Vec2* centers, b2Pos origin, float radius, const b2ParticleColor* colors,
+					int count, b2AABB bounds )
+{
+	// Particles are relative to the system origin, the renderer is relative to the draw origin
+	b2Vec2 offset = b2SubPos( origin, draw->origin );
+	b2AABB box = { b2Sub( b2Sub( bounds.lowerBound, offset ), (b2Vec2){ radius, radius } ),
+				   b2Add( b2Sub( bounds.upperBound, offset ), (b2Vec2){ radius, radius } ) };
+	RGBA8 defaultColor = MakeRGBA8( b2_colorDodgerBlue, 1.0f );
+	for ( int i = 0; i < count; ++i )
+	{
+		b2Vec2 p = centers[i];
+		if ( p.x < box.lowerBound.x || box.upperBound.x < p.x || p.y < box.lowerBound.y || box.upperBound.y < p.y )
+		{
+			continue;
+		}
+
+		RGBA8 rgba = defaultColor;
+		if ( colors != NULL )
+		{
+			b2ParticleColor c = colors[i];
+			if ( c.r != 0 || c.g != 0 || c.b != 0 || c.a != 0 )
+			{
+				rgba = (RGBA8){ c.r, c.g, c.b, c.a };
+			}
+		}
+
+		CircleData data = { b2Add( p, offset ), radius, rgba };
+		Array_Push( draw->particles.circles, data );
+	}
 }
 
 void DrawCircle( Draw* draw, b2Pos center, float radius, b2HexColor color )
@@ -1273,6 +1319,7 @@ void DrawBounds( Draw* draw, b2AABB aabb, b2HexColor color )
 void FlushDraw( Draw* draw, Camera* camera )
 {
 	// order matters
+	FlushCircles( &draw->particles, camera );
 	FlushSolidCircles( &draw->circles, camera );
 	FlushCapsules( &draw->capsules, camera );
 	FlushPolygons( &draw->polygons, camera );

@@ -98,6 +98,7 @@ set(SHADER_FILES
     data/background.vs data/background.fs
     data/circle.vs     data/circle.fs
     data/line.vs       data/line.fs
+    data/particle.vs   data/particle.fs
     data/point.vs      data/point.fs
     data/solid_capsule.vs data/solid_capsule.fs
     data/solid_circle.vs  data/solid_circle.fs
@@ -159,6 +160,7 @@ set(BOX2D_SAMPLE_COMMON_FILES
     sample_geometry.cpp
     sample_issues.cpp
     sample_joints.cpp
+    sample_particles.cpp
     sample_restitution.cpp
     sample_robustness.cpp
     sample_shapes.cpp

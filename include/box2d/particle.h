@@ -22,8 +22,9 @@
  * (b2ParticleSystemDef::origin), which keeps them accurate in large worlds.
  *
  * @warning Particle indices and buffer pointers are invalidated by b2World_Step and by particle
- * creation and destruction, because particles are re-sorted spatially every step. Use the particle
- * user data to track particle identity across steps.
+ * creation and destruction, because particles are re-sorted spatially every step. Use particle
+ * handles (b2ParticleSystem_GetParticleHandle) or the particle user data to track particle identity
+ * across steps.
  * @{
  */
 
@@ -255,7 +256,8 @@ typedef struct b2ParticleGroupDef
 
 	/// Convex region to fill with particles in group local coordinates. A count of zero means none.
 	/// One point with a radius is a circle, two points with a radius is a capsule, three or more
-	/// points form a convex polygon with an optional radius.
+	/// points form a convex polygon with an optional radius. Two points without a radius are a segment,
+	/// which is stroked with particles as a LiquidFun edge shape.
 	b2ShapeProxy shape;
 
 	/// The interval of particles in the shape. Zero uses the LiquidFun default of 0.75 times the

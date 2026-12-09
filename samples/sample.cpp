@@ -130,6 +130,13 @@ void DrawPointFcn( b2Pos p, float size, b2HexColor color, void* context )
 	DrawPoint( sampleContext->draw, p, size, color );
 }
 
+void DrawParticlesFcn( const b2Vec2* centers, b2Pos origin, float radius, const b2ParticleColor* colors, int count,
+					   void* context )
+{
+	SampleContext* sampleContext = static_cast<SampleContext*>( context );
+	DrawParticles( sampleContext->draw, centers, origin, radius, colors, count, sampleContext->debugDraw.drawingBounds );
+}
+
 void DrawStringFcn( b2Pos p, const char* s, b2HexColor color, void* context )
 {
 	SampleContext* sampleContext = static_cast<SampleContext*>( context );
@@ -156,6 +163,7 @@ void SampleContext::Load()
 	debugDraw.DrawLineFcn = DrawLineFcn;
 	debugDraw.DrawTransformFcn = DrawTransformFcn;
 	debugDraw.DrawPointFcn = DrawPointFcn;
+	debugDraw.DrawParticlesFcn = DrawParticlesFcn;
 	debugDraw.DrawStringFcn = DrawStringFcn;
 	debugDraw.DrawBoundsFcn = DrawBoundsFcn;
 
