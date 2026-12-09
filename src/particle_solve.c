@@ -1527,6 +1527,50 @@ void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContex
 	}
 }
 
+// The rotation of a float angle, as LiquidFun b2Rot( angle ) = ( cosf, sinf ), but the same on every
+// platform and build: cosf and sinf depend on the C library, and optimized builds may merge them into
+// a sincos call with different rounding. Double precision range reduction and Taylor polynomials use
+// only correctly rounded operations, and the float results are the correctly rounded cosine and sine
+// in all but rare halfway cases.
+static b2Rot b2MakeParticleRot( float angle )
+{
+	const double halfPi = 1.57079632679489661923;
+	double x = (double)angle;
+	double k = floor( x / halfPi + 0.5 );
+	double r = x - k * halfPi;
+	double r2 = r * r;
+
+	// |r| <= pi / 4, the first omitted terms are below 1e-16
+	double s =
+		r * ( 1.0 + r2 * ( -1.0 / 6.0 +
+						   r2 * ( 1.0 / 120.0 +
+								  r2 * ( -1.0 / 5040.0 +
+										 r2 * ( 1.0 / 362880.0 +
+												r2 * ( -1.0 / 39916800.0 +
+													   r2 * ( 1.0 / 6227020800.0 + r2 * ( -1.0 / 1307674368000.0 ) ) ) ) ) ) ) );
+	double c =
+		1.0 + r2 * ( -1.0 / 2.0 +
+					 r2 * ( 1.0 / 24.0 +
+							r2 * ( -1.0 / 720.0 +
+								   r2 * ( 1.0 / 40320.0 +
+										  r2 * ( -1.0 / 3628800.0 +
+												 r2 * ( 1.0 / 479001600.0 +
+														r2 * ( -1.0 / 87178291200.0 + r2 * ( 1.0 / 20922789888000.0 ) ) ) ) ) ) ) );
+
+	int quadrant = (int)( (int64_t)k & 3 );
+	switch ( quadrant )
+	{
+		case 0:
+			return (b2Rot){ (float)c, (float)s };
+		case 1:
+			return (b2Rot){ (float)-s, (float)c };
+		case 2:
+			return (b2Rot){ (float)-c, (float)-s };
+		default:
+			return (b2Rot){ (float)s, (float)-c };
+	}
+}
+
 // As LiquidFun SolveRigid, per group part. Serial.
 void b2ParticleRigidPrepareStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
 								  int stripEnd, int workerIndex )
@@ -1546,7 +1590,7 @@ void b2ParticleRigidPrepareStage( b2ParticleSystem* system, b2ParticleStepContex
 
 		// As LiquidFun b2Rot( angle )
 		float angle = dt * group->angularVelocity;
-		b2Rot rotation = { cosf( angle ), sinf( angle ) };
+		b2Rot rotation = b2MakeParticleRot( angle );
 		b2Transform transform;
 		transform.q = rotation;
 		transform.p =
