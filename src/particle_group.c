@@ -377,9 +377,13 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 	group = b2Array_Get( world->particleGroups, groupIndex );
 	b2SetGroupFlagsInternal( system, group, def->groupFlags );
 
-	// Create pairs and triads between particles in the group.
-	b2ParticleConnectionFilter filter = { b2_particleConnectAll, groupIndex };
-	b2ConnectGroupParticles( world, system, filter, B2_NULL_INDEX );
+	// Create pairs and triads between particles in the group. All particles of the new group have the
+	// definition flags, so without pair or triad flags there is nothing to connect.
+	if ( def->flags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS ) )
+	{
+		b2ParticleConnectionFilter filter = { b2_particleConnectAll, groupIndex };
+		b2ConnectGroupParticles( world, system, filter, B2_NULL_INDEX );
+	}
 	system->stamp += 1;
 
 	// The existing group may have been destroyed with its last particle if the system was full
