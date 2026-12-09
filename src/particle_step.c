@@ -222,7 +222,13 @@ static bool b2BeginParticleSystem( b2World* world, b2ParticleStepContext* contex
 
 	if ( system->paused || timeStep <= 0.0f || system->count == 0 )
 	{
-		// As LiquidFun, zombies are removed even when paused
+		// As LiquidFun, lifetimes advance and zombies are removed even when paused (or when dt = 0).
+		// Otherwise lifetimes run in the first iteration (b2ParticleLifetimesStage).
+		if ( system->count > 0 )
+		{
+			b2SolveParticleLifetimes( system, timeStep );
+		}
+
 		if ( system->allParticleFlags & b2_zombieParticle )
 		{
 			b2RemoveZombieParticles( world, system );

@@ -741,6 +741,20 @@ static int ParticleLifetimeTest( void )
 	{
 		ENSURE( (intptr_t)userData[i] > 10 );
 	}
+
+	// As LiquidFun, lifetimes advance while paused, but particles do not move
+	particleDef.position = (b2Vec2){ 0.0f, 1.0f };
+	particleDef.velocity = (b2Vec2){ 1.0f, 0.0f };
+	particleDef.lifetime = 0.5f;
+	particleDef.userData = NULL;
+	b2ParticleSystem_CreateParticle( systemId, &particleDef );
+	b2ParticleSystem_SetPaused( systemId, true );
+	Step( worldId, 25 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 11 );
+	ENSURE( b2ParticleSystem_GetPositions( systemId )[10].x == 0.0f );
+	Step( worldId, 10 );
+	ENSURE( b2ParticleSystem_GetParticleCount( systemId ) == 10 );
+	b2ParticleSystem_SetPaused( systemId, false );
 	b2DestroyWorld( worldId );
 
 	// Destruction by age at the maximum count

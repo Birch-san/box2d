@@ -301,7 +301,7 @@ If tests show tunnelling with fast kinematic bodies, revisit.
 - Collision uses relative velocity instead of the previous body transform (§7).
 - (M2) Split moves particles to new groups instead of cloning them; handles are only reused after
   release; pairs and triads keep sorted indices; barrier reactions use a pending-force list; queries use
-  `b2ShapeProxy` regions and v3 style callbacks; lifetimes do not advance while paused. See the M2 notes.
+  `b2ShapeProxy` regions and v3 style callbacks. See the M2 notes.
 
 ## 9. Touch points in upstream files (keep minimal)
 
@@ -497,8 +497,9 @@ LiquidFun's `SolveZombie`. Tracking is lazy: it starts with the first finite lif
 `SetDestructionByAge` enable that combination (LiquidFun tracks every particle as soon as `destroyByAge`
 is set, the default). Particles that existed before tracking started get expiration time 0, i.e. they
 count as older than all later particles. The lifetimes stage runs in the first iteration of a step;
-paused systems do not advance time (LiquidFun does, because `SolveLifetimes` runs before the paused
-check; the driver skips paused systems and was left untouched). `DestroyOldestParticle` sorts the order
+paused systems (and steps with dt = 0) advance lifetimes and destroy expired particles in
+`b2BeginParticleSystem`, as LiquidFun, whose `SolveLifetimes` runs before the paused check (fixed after
+the M2/M3 merge; M2 left paused systems frozen). `DestroyOldestParticle` sorts the order
 first when it is stale; LiquidFun uses the stale order, which makes a full system destroy the particle
 created just before instead of the oldest when several particles are created in one step. The sort
 breaks ties by particle index (LiquidFun's `std::sort` is unspecified), so among particles created in
