@@ -42,10 +42,11 @@ public:
 		Sample::Step();
 
 		b2ParticleSystemId systemId = m_scene.systemId;
-		DrawScreenTextLine( "particles %d, groups %d, pairs %d, triads %d, contacts %d, body contacts %d",
-							b2ParticleSystem_GetParticleCount( systemId ), b2ParticleSystem_GetParticleGroupCount( systemId ),
-							b2ParticleSystem_GetPairCount( systemId ), b2ParticleSystem_GetTriadCount( systemId ),
-							b2ParticleSystem_GetContactCount( systemId ), b2ParticleSystem_GetBodyContactCount( systemId ) );
+		DrawScreenTextLine(
+			"particles %d, groups %d, pairs %d, triads %d, contacts %d, body contacts %d",
+			b2ParticleSystem_GetParticleCount( systemId ), b2ParticleSystem_GetParticleGroupCount( systemId ),
+			b2ParticleSystem_GetPairCount( systemId ), b2ParticleSystem_GetTriadCount( systemId ),
+			b2ParticleSystem_GetContactCount( systemId ), b2ParticleSystem_GetBodyContactCount( systemId ) );
 		DrawScreenTextLine( "shift + left mouse: destroy particles" );
 	}
 
@@ -114,19 +115,19 @@ public:
 	ParticleScene m_scene;
 };
 
-#define PARTICLE_SAMPLE( CLASS, TYPE, X, Y, ZOOM )                                                                       \
-	class CLASS : public ParticleSample                                                                                  \
-	{                                                                                                                    \
-	public:                                                                                                              \
-		explicit CLASS( SampleContext* context )                                                                         \
-			: ParticleSample( context, TYPE, { X, Y }, ZOOM )                                                            \
-		{                                                                                                                \
-		}                                                                                                                \
-		static Sample* Create( SampleContext* context )                                                                  \
-		{                                                                                                                \
-			return new CLASS( context );                                                                                 \
-		}                                                                                                                \
-	};                                                                                                                   \
+#define PARTICLE_SAMPLE( CLASS, TYPE, X, Y, ZOOM )                                                                     \
+	class CLASS : public ParticleSample                                                                                \
+	{                                                                                                                  \
+	public:                                                                                                            \
+		explicit CLASS( SampleContext* context )                                                                       \
+			: ParticleSample( context, TYPE, { X, Y }, ZOOM )                                                          \
+		{                                                                                                              \
+		}                                                                                                              \
+		static Sample* Create( SampleContext* context )                                                                \
+		{                                                                                                              \
+			return new CLASS( context );                                                                               \
+		}                                                                                                              \
+	};                                                                                                                 \
 	static int s_register##CLASS = RegisterSample( "Particles", GetParticleSceneName( TYPE ), CLASS::Create );
 
 PARTICLE_SAMPLE( ParticleDamBreak, e_particleDamBreak, 0.0f, 2.0f, 2.6f )

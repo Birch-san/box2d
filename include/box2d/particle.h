@@ -374,6 +374,10 @@ typedef float b2ParticleCastResultFcn( int particleIndex, b2Vec2 point, b2Vec2 n
 /// Use this to initialize your particle system definition.
 B2_API b2ParticleSystemDef b2DefaultParticleSystemDef( void );
 
+/// Recommended number of particle iterations for a gravity magnitude, particle radius and time step,
+/// as LiquidFun b2CalculateParticleIterations. Between 1 and 8.
+B2_API int b2CalculateParticleIterations( float gravity, float radius, float timeStep );
+
 /// Use this to initialize your particle definition.
 B2_API b2ParticleDef b2DefaultParticleDef( void );
 
@@ -700,6 +704,11 @@ B2_API float b2ParticleSystem_GetParticleLifetime( b2ParticleSystemId systemId, 
 /// are the times at which the particles expire, values <= 0 indicate an infinite lifetime (more negative
 /// values are newer particles). Enables lifetime tracking. Invalidated like the other buffers.
 B2_API const int* b2ParticleSystem_GetExpirationTimes( b2ParticleSystemId systemId );
+
+/// Get the particle indices sorted by expiration time, as LiquidFun GetIndexByExpirationTimeBuffer:
+/// particles with an infinite lifetime first (oldest first), then particles with a finite lifetime
+/// (latest expiration first). Enables lifetime tracking. Invalidated like the other buffers.
+B2_API const int* b2ParticleSystem_GetIndicesByExpirationTime( b2ParticleSystemId systemId );
 
 /// Convert an expiration time to a lifetime in seconds relative to the current time.
 B2_API float b2ParticleSystem_ExpirationTimeToLifetime( b2ParticleSystemId systemId, int expirationTime );

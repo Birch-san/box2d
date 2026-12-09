@@ -780,7 +780,8 @@ void b2ParticleDepthStage( b2ParticleSystem* system, b2ParticleStepContext* cont
 	int contactCount = system->contacts.count;
 	int count = system->count;
 
-	int* contactGroups = b2StackAlloc( &world->stack, b2MaxInt( 1, contactCount ) * (int)sizeof( int ), "depth contacts" );
+	int* contactGroups =
+		b2StackAlloc( &world->stack, b2MaxInt( 1, contactCount ) * (int)sizeof( int ), "depth contacts" );
 	int contactGroupsCount = 0;
 	for ( int k = 0; k < contactCount; k++ )
 	{
@@ -1111,7 +1112,9 @@ void b2ParticleTensileStage( b2ParticleSystem* system, b2ParticleStepContext* co
 			b2Vec2 n = contact->normal;
 			float h = weights[a] + weights[b];
 			b2Vec2 sv = b2Sub( accumulations2[b], accumulations2[a] );
-			float fn = b2MinFloat( pressureStrength * ( h - 2.0f ) + normalStrength * b2Dot( sv, n ), maxVelocityVariation ) * w;
+			float fn =
+				b2MinFloat( pressureStrength * ( h - 2.0f ) + normalStrength * b2Dot( sv, n ), maxVelocityVariation ) *
+				w;
 			b2Vec2 f = b2MulSV( fn, n );
 			velocities[a] = b2Sub( velocities[a], f );
 			velocities[b] = b2Add( velocities[b], f );
@@ -1382,7 +1385,8 @@ typedef struct b2DampingParameter
 } b2DampingParameter;
 
 // As LiquidFun InitDampingParameter
-static b2DampingParameter b2InitDampingParameter( float mass, float inertia, b2Vec2 center, b2Vec2 point, b2Vec2 normal )
+static b2DampingParameter b2InitDampingParameter( float mass, float inertia, b2Vec2 center, b2Vec2 point,
+												  b2Vec2 normal )
 {
 	b2DampingParameter param;
 	param.invMass = mass > 0.0f ? 1.0f / mass : 0.0f;
@@ -1467,8 +1471,8 @@ void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContex
 		b2Vec2 n = contact->normal;
 		float w = contact->weight;
 		b2Vec2 p = positions[a];
-		b2Vec2 v = b2Sub( b2GetBodyRefVelocity( ref, p ),
-						  b2GetGroupOrParticleVelocity( groups, velocities, aGroup, a, p ) );
+		b2Vec2 v =
+			b2Sub( b2GetBodyRefVelocity( ref, p ), b2GetGroupOrParticleVelocity( groups, velocities, aGroup, a, p ) );
 		float vn = b2Dot( v, n );
 		if ( vn < 0.0f )
 		{
@@ -1545,7 +1549,8 @@ void b2ParticleRigidPrepareStage( b2ParticleSystem* system, b2ParticleStepContex
 		b2Rot rotation = { cosf( angle ), sinf( angle ) };
 		b2Transform transform;
 		transform.q = rotation;
-		transform.p = b2Sub( b2MulAdd( group->center, dt, group->linearVelocity ), b2RotateVector( rotation, group->center ) );
+		transform.p =
+			b2Sub( b2MulAdd( group->center, dt, group->linearVelocity ), b2RotateVector( rotation, group->center ) );
 		group->transform = b2MulTransforms( transform, group->transform );
 
 		b2Transform velocityTransform;

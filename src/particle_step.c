@@ -63,12 +63,12 @@ static void b2ParticleSortStage( b2ParticleSystem* system, b2ParticleStepContext
 }
 
 // Static pressure iterations run as parallel stages, see b2ParticleStaticPressureIteration
-#define B2_STATIC_PRESSURE_STAGE( T )                                                                                    \
-	static void b2ParticleStaticPressureStage##T( b2ParticleSystem* system, b2ParticleStepContext* context,             \
-												  int stripStart, int stripEnd, int workerIndex )                     \
-	{                                                                                                                    \
-		B2_UNUSED( workerIndex );                                                                                        \
-		b2ParticleStaticPressureIteration( system, context, stripStart, stripEnd, T );                                   \
+#define B2_STATIC_PRESSURE_STAGE( T )                                                                                  \
+	static void b2ParticleStaticPressureStage##T( b2ParticleSystem* system, b2ParticleStepContext* context,            \
+												  int stripStart, int stripEnd, int workerIndex )                      \
+	{                                                                                                                  \
+		B2_UNUSED( workerIndex );                                                                                      \
+		b2ParticleStaticPressureIteration( system, context, stripStart, stripEnd, T );                                 \
 	}
 
 B2_STATIC_PRESSURE_STAGE( 0 )

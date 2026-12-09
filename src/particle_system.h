@@ -427,8 +427,8 @@ typedef struct b2ParticleConnectionFilter
 
 void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, const int* indices, int count,
 								  b2Array( b2ParticleContact ) * contacts );
-void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter, int joinGroupB,
-							 const b2ParticleContact* contacts, int contactCount );
+void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter,
+							 int joinGroupB, const b2ParticleContact* contacts, int contactCount );
 void b2RemapParticlesAfterSort( b2ParticleSystem* system, const int* permutation );
 void b2RemapParticlesAfterCompaction( b2ParticleSystem* system, const int* newIndices, int oldCount );
 void b2ParticleReactiveStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,

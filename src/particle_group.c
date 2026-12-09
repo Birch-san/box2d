@@ -7,8 +7,8 @@
 #include "physics_world.h"
 
 #include "box2d/box2d.h"
-#include "box2d/constants.h"
 #include "box2d/collision.h"
+#include "box2d/constants.h"
 #include "box2d/particle.h"
 
 #include <math.h>

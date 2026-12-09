@@ -242,10 +242,14 @@ static void b2QueryParticleCells( b2ParticleSystem* system, b2AABB box, int marg
 	double lowerMinor = xMajor ? system->queryLowerY : system->queryLowerX;
 	double m = (double)margin;
 
-	double majorLo = b2QueryCell( xMajor ? box.lowerBound.x : box.lowerBound.y, inverseCellSize, lowerMajor + m, maxMajor );
-	double majorHi = b2QueryCell( xMajor ? box.upperBound.x : box.upperBound.y, inverseCellSize, lowerMajor - m, maxMajor );
-	double minorLo = b2QueryCell( xMajor ? box.lowerBound.y : box.lowerBound.x, inverseCellSize, lowerMinor + m, maxMinor );
-	double minorHi = b2QueryCell( xMajor ? box.upperBound.y : box.upperBound.x, inverseCellSize, lowerMinor - m, maxMinor );
+	double majorLo =
+		b2QueryCell( xMajor ? box.lowerBound.x : box.lowerBound.y, inverseCellSize, lowerMajor + m, maxMajor );
+	double majorHi =
+		b2QueryCell( xMajor ? box.upperBound.x : box.upperBound.y, inverseCellSize, lowerMajor - m, maxMajor );
+	double minorLo =
+		b2QueryCell( xMajor ? box.lowerBound.y : box.lowerBound.x, inverseCellSize, lowerMinor + m, maxMinor );
+	double minorHi =
+		b2QueryCell( xMajor ? box.upperBound.y : box.upperBound.x, inverseCellSize, lowerMinor - m, maxMinor );
 
 	const uint32_t* keys = system->queryKeys;
 	const int* order = system->queryOrder;

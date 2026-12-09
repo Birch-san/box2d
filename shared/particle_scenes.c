@@ -9,8 +9,8 @@
 #include <math.h>
 
 static const char* s_sceneNames[e_particleSceneCount] = {
-	"Dam Break",	 "Faucet",		 "Soup",		   "Viscous",		  "Powder",	 "Surface Tension",
-	"Wave Machine", "Barrier",		 "Color Mixing", "Pointillism",	  "Static Pressure", "Reactive",
+	"Dam Break",	"Faucet",  "Soup",		   "Viscous",	  "Powder",			 "Surface Tension",
+	"Wave Machine", "Barrier", "Color Mixing", "Pointillism", "Static Pressure", "Reactive",
 };
 
 const char* GetParticleSceneName( ParticleSceneType type )
@@ -40,8 +40,8 @@ static b2BodyId CreateContainer( b2WorldId worldId, float halfWidth, float heigh
 	float t = 0.25f;
 	b2Polygon floor = b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, -0.5f * t }, b2Rot_identity );
 	b2Polygon ceiling = b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, height + 0.5f * t }, b2Rot_identity );
-	b2Polygon left =
-		b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ -halfWidth - 0.5f * t, 0.5f * height }, b2Rot_identity );
+	b2Polygon left = b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ -halfWidth - 0.5f * t, 0.5f * height },
+									  b2Rot_identity );
 	b2Polygon right =
 		b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ halfWidth + 0.5f * t, 0.5f * height }, b2Rot_identity );
 	b2CreatePolygonShape( bodyId, &shapeDef, &floor );
@@ -132,7 +132,8 @@ static void UpdateFaucet( ParticleScene* scene )
 	for ( int i = 0; i < 8; ++i )
 	{
 		b2ParticleDef particleDef = b2DefaultParticleDef();
-		particleDef.position = (b2Vec2){ -1.9f + SceneRandom( scene, 0.0f, 0.1f ), 3.3f + SceneRandom( scene, -0.15f, 0.15f ) };
+		particleDef.position =
+			(b2Vec2){ -1.9f + SceneRandom( scene, 0.0f, 0.1f ), 3.3f + SceneRandom( scene, -0.15f, 0.15f ) };
 		particleDef.velocity = (b2Vec2){ 3.0f, SceneRandom( scene, -0.2f, 0.2f ) };
 		particleDef.lifetime = SceneRandom( scene, 2.0f, 5.0f );
 		uint8_t shade = (uint8_t)( 128 + ( scene->emitted % 128 ) );
@@ -149,8 +150,8 @@ static void CreateSoup( ParticleScene* scene )
 	b2ParticleSystemId systemId = CreateSystem( scene, 0.04f );
 	CreateBox( systemId, (b2Vec2){ 0.0f, 0.65f }, 2.45f, 0.6f, b2_waterParticle, 0, MakeColor( 40, 120, 255 ) );
 	CreateBox( systemId, (b2Vec2){ -1.2f, 2.2f }, 0.3f, 0.3f, b2_elasticParticle, 0, MakeColor( 60, 220, 60 ) );
-	CreateCircle( systemId, (b2Vec2){ 0.3f, 2.6f }, 0.3f, b2_waterParticle, b2_rigidParticleGroup | b2_solidParticleGroup,
-				  MakeColor( 230, 60, 60 ) );
+	CreateCircle( systemId, (b2Vec2){ 0.3f, 2.6f }, 0.3f, b2_waterParticle,
+				  b2_rigidParticleGroup | b2_solidParticleGroup, MakeColor( 230, 60, 60 ) );
 
 	b2Vec2 points[2] = { { -0.35f, 0.0f }, { 0.35f, 0.0f } };
 	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
@@ -306,8 +307,8 @@ static void CreatePointillism( ParticleScene* scene )
 	b2ParticleSystemId systemId = CreateSystem( scene, 0.04f );
 	CreateBox( systemId, (b2Vec2){ 0.0f, 0.35f }, 2.45f, 0.3f, b2_waterParticle, 0, MakeColor( 40, 120, 255 ) );
 
-	CreateCircle( systemId, (b2Vec2){ -1.8f, 2.4f }, 0.35f, b2_waterParticle, b2_rigidParticleGroup | b2_solidParticleGroup,
-				  MakeColor( 230, 60, 60 ) );
+	CreateCircle( systemId, (b2Vec2){ -1.8f, 2.4f }, 0.35f, b2_waterParticle,
+				  b2_rigidParticleGroup | b2_solidParticleGroup, MakeColor( 230, 60, 60 ) );
 
 	b2Vec2 capsule[2] = { { -0.3f, 0.0f }, { 0.3f, 0.0f } };
 	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();

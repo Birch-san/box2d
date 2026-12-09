@@ -6,7 +6,8 @@
 #include "box2d/box2d.h"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 // Particle scenes modelled on the LiquidFun testbed. Shared by the samples app and the unit tests, so

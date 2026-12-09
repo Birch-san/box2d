@@ -291,7 +291,8 @@ static bool b2ShouldCreatePair( const b2ParticleSystem* system, b2ParticleConnec
 	return true;
 }
 
-static bool b2ShouldCreateTriad( const b2ParticleSystem* system, b2ParticleConnectionFilter filter, int a, int b, int c )
+static bool b2ShouldCreateTriad( const b2ParticleSystem* system, b2ParticleConnectionFilter filter, int a, int b,
+								 int c )
 {
 	if ( filter.kind == b2_particleConnectJoin )
 	{
@@ -351,45 +352,45 @@ static bool b2TriadLess( const b2ParticleTriad* a, const b2ParticleTriad* b )
 	return a->indexC < b->indexC;
 }
 
-#define B2_DEFINE_STABLE_SORT( NAME, TYPE, LESS )                                                                        \
-	static void NAME( TYPE* items, int count )                                                                           \
-	{                                                                                                                    \
-		if ( count < 2 )                                                                                                 \
-		{                                                                                                                \
-			return;                                                                                                      \
-		}                                                                                                                \
-		TYPE* temp = b2Alloc( count * (int)sizeof( TYPE ) );                                                             \
-		TYPE* src = items;                                                                                               \
-		TYPE* dst = temp;                                                                                                \
-		for ( int width = 1; width < count; width *= 2 )                                                                 \
-		{                                                                                                                \
-			for ( int lo = 0; lo < count; lo += 2 * width )                                                              \
-			{                                                                                                            \
-				int mid = b2MinInt( lo + width, count );                                                                 \
-				int hi = b2MinInt( lo + 2 * width, count );                                                              \
-				int i = lo, j = mid, k = lo;                                                                             \
-				while ( i < mid && j < hi )                                                                              \
-				{                                                                                                        \
-					dst[k++] = LESS( src + j, src + i ) ? src[j++] : src[i++];                                           \
-				}                                                                                                        \
-				while ( i < mid )                                                                                        \
-				{                                                                                                        \
-					dst[k++] = src[i++];                                                                                 \
-				}                                                                                                        \
-				while ( j < hi )                                                                                         \
-				{                                                                                                        \
-					dst[k++] = src[j++];                                                                                 \
-				}                                                                                                        \
-			}                                                                                                            \
-			TYPE* t = src;                                                                                               \
-			src = dst;                                                                                                   \
-			dst = t;                                                                                                     \
-		}                                                                                                                \
-		if ( src != items )                                                                                              \
-		{                                                                                                                \
-			memcpy( items, src, count * sizeof( TYPE ) );                                                                \
-		}                                                                                                                \
-		b2Free( temp, count * (int)sizeof( TYPE ) );                                                                     \
+#define B2_DEFINE_STABLE_SORT( NAME, TYPE, LESS )                                                                      \
+	static void NAME( TYPE* items, int count )                                                                         \
+	{                                                                                                                  \
+		if ( count < 2 )                                                                                               \
+		{                                                                                                              \
+			return;                                                                                                    \
+		}                                                                                                              \
+		TYPE* temp = b2Alloc( count * (int)sizeof( TYPE ) );                                                           \
+		TYPE* src = items;                                                                                             \
+		TYPE* dst = temp;                                                                                              \
+		for ( int width = 1; width < count; width *= 2 )                                                               \
+		{                                                                                                              \
+			for ( int lo = 0; lo < count; lo += 2 * width )                                                            \
+			{                                                                                                          \
+				int mid = b2MinInt( lo + width, count );                                                               \
+				int hi = b2MinInt( lo + 2 * width, count );                                                            \
+				int i = lo, j = mid, k = lo;                                                                           \
+				while ( i < mid && j < hi )                                                                            \
+				{                                                                                                      \
+					dst[k++] = LESS( src + j, src + i ) ? src[j++] : src[i++];                                         \
+				}                                                                                                      \
+				while ( i < mid )                                                                                      \
+				{                                                                                                      \
+					dst[k++] = src[i++];                                                                               \
+				}                                                                                                      \
+				while ( j < hi )                                                                                       \
+				{                                                                                                      \
+					dst[k++] = src[j++];                                                                               \
+				}                                                                                                      \
+			}                                                                                                          \
+			TYPE* t = src;                                                                                             \
+			src = dst;                                                                                                 \
+			dst = t;                                                                                                   \
+		}                                                                                                              \
+		if ( src != items )                                                                                            \
+		{                                                                                                              \
+			memcpy( items, src, count * sizeof( TYPE ) );                                                              \
+		}                                                                                                              \
+		b2Free( temp, count * (int)sizeof( TYPE ) );                                                                   \
 	}
 
 B2_DEFINE_STABLE_SORT( b2StableSortPairs, b2ParticlePair, b2PairLess )
@@ -666,9 +667,9 @@ static void b2AddTriad( b2ConnectionContext* context, int a, int b, int c )
 	triad->indexB = b;
 	triad->indexC = c;
 	triad->flags = af | bf | cf;
-	triad->strength = b2MinFloat( b2MinFloat( b2GetGroupStrength( world, groupIndices[a] ),
-											  b2GetGroupStrength( world, groupIndices[b] ) ),
-								  b2GetGroupStrength( world, groupIndices[c] ) );
+	triad->strength = b2MinFloat(
+		b2MinFloat( b2GetGroupStrength( world, groupIndices[a] ), b2GetGroupStrength( world, groupIndices[b] ) ),
+		b2GetGroupStrength( world, groupIndices[c] ) );
 	b2Vec2 midPoint = b2MulSV( 1.0f / 3.0f, b2Add( b2Add( pa, pb ), pc ) );
 	triad->pa = b2Sub( pa, midPoint );
 	triad->pb = b2Sub( pb, midPoint );
@@ -805,8 +806,8 @@ static void b2UpdatePairsAndTriadsInternal( b2World* world, b2ParticleSystem* sy
 	}
 }
 
-void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter, int joinGroupB,
-							 const b2ParticleContact* contacts, int contactCount )
+void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter,
+							 int joinGroupB, const b2ParticleContact* contacts, int contactCount )
 {
 	b2UpdatePairsAndTriadsInternal( world, system, filter, joinGroupB, contacts, contactCount );
 }

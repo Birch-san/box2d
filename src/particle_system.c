@@ -10,6 +10,7 @@
 #include "box2d/particle.h"
 
 #include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -247,7 +248,8 @@ static void b2GrowParticleBuffers( b2ParticleBuffers* buffers, int oldCapacity, 
 	}
 	if ( buffers->staticPressures != NULL )
 	{
-		buffers->staticPressures = b2GrowParticleBuffer( buffers->staticPressures, sizeof( float ), oldCapacity, newCapacity );
+		buffers->staticPressures =
+			b2GrowParticleBuffer( buffers->staticPressures, sizeof( float ), oldCapacity, newCapacity );
 	}
 	if ( buffers->depths != NULL )
 	{
@@ -255,7 +257,8 @@ static void b2GrowParticleBuffers( b2ParticleBuffers* buffers, int oldCapacity, 
 	}
 	if ( buffers->expirationTimes != NULL )
 	{
-		buffers->expirationTimes = b2GrowParticleBuffer( buffers->expirationTimes, sizeof( int ), oldCapacity, newCapacity );
+		buffers->expirationTimes =
+			b2GrowParticleBuffer( buffers->expirationTimes, sizeof( int ), oldCapacity, newCapacity );
 	}
 	if ( buffers->handles != NULL )
 	{
@@ -283,7 +286,8 @@ static void b2ReserveParticles( b2ParticleSystem* system, int capacity )
 	system->accumulations = b2GrowParticleBuffer( system->accumulations, sizeof( float ), oldCapacity, capacity );
 	if ( system->accumulations2 != NULL )
 	{
-		system->accumulations2 = b2GrowParticleBuffer( system->accumulations2, sizeof( b2Vec2 ), oldCapacity, capacity );
+		system->accumulations2 =
+			b2GrowParticleBuffer( system->accumulations2, sizeof( b2Vec2 ), oldCapacity, capacity );
 	}
 	if ( system->staticPressureScratch != NULL )
 	{
@@ -903,9 +907,10 @@ int b2CreateParticleInternal( b2World* world, b2ParticleSystem* system, const b2
 	// the lifetime.
 	if ( buffers->expirationTimes != NULL )
 	{
-		float lifetime = finiteLifetime
-							 ? def->lifetime
-							 : b2ParticleSystem_ExpirationTimeToLifetimeInternal( system, -b2GetQuantizedTimeElapsed( system ) );
+		float lifetime =
+			finiteLifetime
+				? def->lifetime
+				: b2ParticleSystem_ExpirationTimeToLifetimeInternal( system, -b2GetQuantizedTimeElapsed( system ) );
 		b2SetParticleLifetimeInternal( system, index, lifetime );
 
 		// Add a reference to the newly added particle to the end of the queue.
@@ -1352,22 +1357,22 @@ void b2DrawParticleSystems( b2World* world, b2DebugDraw* draw )
 
 // M2: tuning values, lifetimes, handles and other LiquidFun getters and setters
 
-#define B2_PARTICLE_FLOAT_PROPERTY( NAME, FIELD )                                                                        \
-	void b2ParticleSystem_Set##NAME( b2ParticleSystemId systemId, float value )                                          \
-	{                                                                                                                    \
-		B2_CHECK_INPUT( b2IsValidFloat( value ) );                                                                       \
-		b2World* world = NULL;                                                                                           \
-		b2ParticleSystem* system = b2GetUnlockedParticleSystem( systemId, &world );                                      \
-		if ( system == NULL )                                                                                            \
-		{                                                                                                                \
-			return;                                                                                                      \
-		}                                                                                                                \
-		system->def.FIELD = value;                                                                                       \
-	}                                                                                                                    \
-	float b2ParticleSystem_Get##NAME( b2ParticleSystemId systemId )                                                      \
-	{                                                                                                                    \
-		b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );                                                \
-		return system->def.FIELD;                                                                                        \
+#define B2_PARTICLE_FLOAT_PROPERTY( NAME, FIELD )                                                                      \
+	void b2ParticleSystem_Set##NAME( b2ParticleSystemId systemId, float value )                                        \
+	{                                                                                                                  \
+		B2_CHECK_INPUT( b2IsValidFloat( value ) );                                                                     \
+		b2World* world = NULL;                                                                                         \
+		b2ParticleSystem* system = b2GetUnlockedParticleSystem( systemId, &world );                                    \
+		if ( system == NULL )                                                                                          \
+		{                                                                                                              \
+			return;                                                                                                    \
+		}                                                                                                              \
+		system->def.FIELD = value;                                                                                     \
+	}                                                                                                                  \
+	float b2ParticleSystem_Get##NAME( b2ParticleSystemId systemId )                                                    \
+	{                                                                                                                  \
+		b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );                                              \
+		return system->def.FIELD;                                                                                      \
 	}
 
 B2_PARTICLE_FLOAT_PROPERTY( ElasticStrength, elasticStrength )
@@ -1507,8 +1512,7 @@ int b2GetQuantizedTimeElapsed( const b2ParticleSystem* system )
 
 static int64_t b2LifetimeToExpirationTime( const b2ParticleSystem* system, float lifetime )
 {
-	return system->timeElapsed +
-		   (int64_t)( ( lifetime / system->def.lifetimeGranularity ) * (float)( 1LL << 32 ) );
+	return system->timeElapsed + (int64_t)( ( lifetime / system->def.lifetimeGranularity ) * (float)( 1LL << 32 ) );
 }
 
 static float b2ParticleSystem_ExpirationTimeToLifetimeInternal( const b2ParticleSystem* system, int expirationTime )
@@ -1526,8 +1530,8 @@ void b2SetParticleLifetimeInternal( b2ParticleSystem* system, int index, float l
 
 	// Use a negative lifetime so that it's possible to track which of the infinite lifetime particles
 	// are older.
-	int newExpirationTime = quantizedLifetime > 0 ? b2GetQuantizedTimeElapsed( system ) + quantizedLifetime
-												  : quantizedLifetime;
+	int newExpirationTime =
+		quantizedLifetime > 0 ? b2GetQuantizedTimeElapsed( system ) + quantizedLifetime : quantizedLifetime;
 	if ( newExpirationTime != system->buffers.expirationTimes[index] )
 	{
 		system->buffers.expirationTimes[index] = newExpirationTime;
@@ -1641,8 +1645,9 @@ void b2DestroyOldestParticleInternal( b2ParticleSystem* system, int index )
 	const int* order = system->indexByExpirationTime;
 	int oldestFiniteLifetimeParticle = order[particleCount - ( index + 1 )];
 	int oldestInfiniteLifetimeParticle = order[index];
-	int destroyIndex = system->buffers.expirationTimes[oldestFiniteLifetimeParticle] > 0 ? oldestFiniteLifetimeParticle
-																						  : oldestInfiniteLifetimeParticle;
+	int destroyIndex = system->buffers.expirationTimes[oldestFiniteLifetimeParticle] > 0
+						   ? oldestFiniteLifetimeParticle
+						   : oldestInfiniteLifetimeParticle;
 	b2SetParticleFlagsInternal( system, destroyIndex, system->buffers.flags[destroyIndex] | b2_zombieParticle );
 }
 
@@ -1689,6 +1694,31 @@ const int* b2ParticleSystem_GetExpirationTimes( b2ParticleSystemId systemId )
 	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
 	b2RequestParticleExpirationTimes( system );
 	return system->buffers.expirationTimes;
+}
+
+const int* b2ParticleSystem_GetIndicesByExpirationTime( b2ParticleSystemId systemId )
+{
+	b2World* world = NULL;
+	b2ParticleSystem* system = b2GetUnlockedParticleSystem( systemId, &world );
+	if ( system == NULL )
+	{
+		return NULL;
+	}
+
+	b2RequestParticleExpirationTimes( system );
+	b2SortExpirationTimes( system );
+	return system->indexByExpirationTime;
+}
+
+// As LiquidFun b2CalculateParticleIterations
+int b2CalculateParticleIterations( float gravity, float radius, float timeStep )
+{
+	// In some situations you may want more particle iterations than this, but to avoid excessive cycle
+	// cost, don't recommend more than this.
+	const int maxRecommendedIterations = 8;
+	const float radiusThreshold = 0.01f;
+	int iterations = (int)ceilf( sqrtf( gravity / ( radiusThreshold * radius ) ) * timeStep );
+	return b2ClampInt( iterations, 1, maxRecommendedIterations );
 }
 
 float b2ParticleSystem_ExpirationTimeToLifetime( b2ParticleSystemId systemId, int expirationTime )

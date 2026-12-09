@@ -153,9 +153,10 @@ static int ParticleSceneTest( void )
 		}
 
 		ENSURE( AllFinite( scene.systemId ) );
-		printf( "  %-16s particles %5d pairs %5d triads %5d contacts %6d\n", GetParticleSceneName( (ParticleSceneType)type ),
-				b2ParticleSystem_GetParticleCount( scene.systemId ), b2ParticleSystem_GetPairCount( scene.systemId ),
-				b2ParticleSystem_GetTriadCount( scene.systemId ), b2ParticleSystem_GetContactCount( scene.systemId ) );
+		printf( "  %-16s particles %5d pairs %5d triads %5d contacts %6d\n",
+				GetParticleSceneName( (ParticleSceneType)type ), b2ParticleSystem_GetParticleCount( scene.systemId ),
+				b2ParticleSystem_GetPairCount( scene.systemId ), b2ParticleSystem_GetTriadCount( scene.systemId ),
+				b2ParticleSystem_GetContactCount( scene.systemId ) );
 		b2DestroyWorld( worldId );
 		ENSURE( b2GetByteCount() == byteCount );
 	}
@@ -224,7 +225,8 @@ static int ParticleSpringTest( void )
 	}
 
 	GroupBox box = MeasureGroup( systemId, groupId );
-	printf( "  spring pairs %d max stretch %g height %g\n", pairCount, maxRatio, box.box.upperBound.y - box.box.lowerBound.y );
+	printf( "  spring pairs %d max stretch %g height %g\n", pairCount, maxRatio,
+			box.box.upperBound.y - box.box.lowerBound.y );
 	ENSURE( maxRatio < 0.5f );
 	ENSURE( box.box.upperBound.y - box.box.lowerBound.y > 0.15f );
 	b2DestroyWorld( worldId );
@@ -756,7 +758,8 @@ static int ParticleLifetimeTest( void )
 		for ( int i = 0; i < 10; ++i )
 		{
 			particleDef = b2DefaultParticleDef();
-			particleDef.position = (b2Vec2){ FeatureRandomFloat( &random, -2.0f, 2.0f ), FeatureRandomFloat( &random, -2.0f, 2.0f ) };
+			particleDef.position =
+				(b2Vec2){ FeatureRandomFloat( &random, -2.0f, 2.0f ), FeatureRandomFloat( &random, -2.0f, 2.0f ) };
 			particleDef.userData = (void*)(intptr_t)( ++created );
 			ENSURE( b2ParticleSystem_CreateParticle( systemId, &particleDef ) != B2_NULL_INDEX );
 		}
@@ -798,6 +801,16 @@ static int ParticleLifetimeTest( void )
 	}
 	ENSURE( remaining[10] == 9 && remaining[11] == 6 );
 
+	// The expiration order: infinite lifetimes first, oldest first, then by decreasing expiration time
+	const int* order = b2ParticleSystem_GetIndicesByExpirationTime( systemId );
+	const int* expirationTimes = b2ParticleSystem_GetExpirationTimes( systemId );
+	for ( int i = 1; i < count; ++i )
+	{
+		int e0 = expirationTimes[order[i - 1]];
+		int e1 = expirationTimes[order[i]];
+		ENSURE( ( e0 <= 0 && e1 > 0 ) || ( ( e0 <= 0 ) == ( e1 <= 0 ) && e0 >= e1 ) );
+	}
+
 	// Without destruction by age the system is full
 	b2ParticleSystem_SetDestructionByAge( systemId, false );
 	ENSURE( b2ParticleSystem_CreateParticle( systemId, &particleDef ) == B2_NULL_INDEX );
@@ -818,8 +831,8 @@ static int ParticleJoinSplitTest( void )
 
 	b2ParticleGroupId groupA = MakeBlock( systemId, (b2Vec2){ -0.3f, 0.0f }, 0.3f, 0.3f, b2_springParticle, 0 );
 	int pairsA = b2ParticleSystem_GetPairCount( systemId );
-	b2ParticleGroupId groupB = MakeBlock( systemId, (b2Vec2){ 0.3f + 0.075f, 0.0f }, 0.3f, 0.3f, b2_springParticle,
-										  b2_solidParticleGroup );
+	b2ParticleGroupId groupB =
+		MakeBlock( systemId, (b2Vec2){ 0.3f + 0.075f, 0.0f }, 0.3f, 0.3f, b2_springParticle, b2_solidParticleGroup );
 	int pairsAB = b2ParticleSystem_GetPairCount( systemId );
 	int countA = b2ParticleGroup_GetParticleCount( groupA );
 	int countB = b2ParticleGroup_GetParticleCount( groupB );
@@ -910,7 +923,8 @@ static int ParticleHandleTest( void )
 	for ( int i = 0; i < count; ++i )
 	{
 		b2ParticleDef particleDef = b2DefaultParticleDef();
-		particleDef.position = (b2Vec2){ FeatureRandomFloat( &random, -1.9f, 1.9f ), FeatureRandomFloat( &random, 0.1f, 3.9f ) };
+		particleDef.position =
+			(b2Vec2){ FeatureRandomFloat( &random, -1.9f, 1.9f ), FeatureRandomFloat( &random, 0.1f, 3.9f ) };
 		particleDef.userData = (void*)(intptr_t)( i + 1 );
 		b2ParticleSystem_CreateParticle( systemId, &particleDef );
 	}
@@ -1088,7 +1102,8 @@ static int ParticleQueryTest( void )
 
 			// Ray cast: closest hit as LiquidFun, discs of one diameter
 			b2Vec2 origin = { FeatureRandomFloat( &random, -3.0f, 1.0f ), FeatureRandomFloat( &random, -0.5f, 4.0f ) };
-			b2Vec2 translation = { FeatureRandomFloat( &random, -3.0f, 3.0f ), FeatureRandomFloat( &random, -3.0f, 3.0f ) };
+			b2Vec2 translation = { FeatureRandomFloat( &random, -3.0f, 3.0f ),
+								   FeatureRandomFloat( &random, -3.0f, 3.0f ) };
 			RayResult ray = { B2_NULL_INDEX, 1.0f, { 0 }, { 0 } };
 			b2ParticleSystem_CastRay( systemId, origin, translation, RayClosest, &ray );
 
@@ -1239,6 +1254,8 @@ static int ParticleAccessTest( void )
 	b2ParticleGroupId strokeId = b2CreateParticleGroup( systemId, &strokeDef );
 	ENSURE( b2ParticleGroup_GetParticleCount( strokeId ) == 14 );
 
+	ENSURE( b2CalculateParticleIterations( 10.0f, 0.05f, 1.0f / 60.0f ) == 3 );
+
 	// Tuning values
 	b2ParticleSystem_SetViscousStrength( systemId, 0.75f );
 	ENSURE( b2ParticleSystem_GetViscousStrength( systemId ) == 0.75f );
@@ -1255,7 +1272,8 @@ static void HashParticleSystem( uint32_t* hash, b2ParticleSystemId systemId )
 	int count = b2ParticleSystem_GetParticleCount( systemId );
 	*hash = b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetPositions( systemId ), count * (int)sizeof( b2Vec2 ) );
 	*hash = b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetVelocities( systemId ), count * (int)sizeof( b2Vec2 ) );
-	*hash = b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetColors( systemId ), count * (int)sizeof( b2ParticleColor ) );
+	*hash =
+		b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetColors( systemId ), count * (int)sizeof( b2ParticleColor ) );
 	*hash = b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetFlags( systemId ), count * (int)sizeof( uint32_t ) );
 	*hash = b2Hash( *hash, (const uint8_t*)b2ParticleSystem_GetPairs( systemId ),
 					b2ParticleSystem_GetPairCount( systemId ) * (int)sizeof( b2ParticlePair ) );
@@ -1376,7 +1394,8 @@ static uint32_t RunAllFeatures( int workerCount, int iterationCount, bool revers
 			b2SplitParticleGroup( groups[0] );
 			b2Vec2 zero = b2Vec2_zero;
 			b2ShapeProxy hole = b2MakeProxy( &zero, 1, 0.2f );
-			b2ParticleSystem_DestroyParticlesInShape( systemId, &hole, (b2Transform){ { -3.0f, 0.5f }, b2Rot_identity } );
+			b2ParticleSystem_DestroyParticlesInShape( systemId, &hole,
+													  (b2Transform){ { -3.0f, 0.5f }, b2Rot_identity } );
 			B2_UNUSED( groupCount );
 		}
 

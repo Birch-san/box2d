@@ -77,29 +77,46 @@ typedef struct b2ParticleContact { int indexA, indexB; uint32_t flags; float wei
 typedef struct b2ParticleBodyContact { int particleIndex; b2ShapeId shapeId; float weight; b2Vec2 normal; float mass; } b2ParticleBodyContact;
 ```
 
-Functions (non-exhaustive; mirror LF's `b2ParticleSystem` / `b2ParticleGroup` surface):
+Functions (mirror LF's `b2ParticleSystem` / `b2ParticleGroup` surface; this list matches
+`include/box2d/particle.h` after M2):
 
-- `b2DefaultParticleSystemDef`, `b2CreateParticleSystem( worldId, &def )`, `b2DestroyParticleSystem`,
-  `b2ParticleSystem_IsValid`, getters/setters for every def tuning field, `Get/SetPaused`.
-- `b2ParticleSystem_CreateParticle( systemId, &def ) -> int` (current index),
+- System: `b2DefaultParticleSystemDef`, `b2DefaultParticleDef`, `b2DefaultParticleGroupDef`,
+  `b2CreateParticleSystem( worldId, &def )`, `b2DestroyParticleSystem`, `b2ParticleSystem_IsValid`,
+  `_GetWorld`, `_GetOrigin`, `_Set/IsPaused`, `_Set/GetUserData`, `_Set/GetFilter`,
+  `_Set/GetIterationCount`, `_Set/GetMaxParticleCount`, `b2CalculateParticleIterations`.
+- Tuning (`_Set/Get` each): `Radius`, `Density`, `GravityScale`, `PressureStrength`, `DampingStrength`,
+  `ElasticStrength`, `SpringStrength`, `ViscousStrength`, `SurfaceTensionPressureStrength`,
+  `SurfaceTensionNormalStrength`, `RepulsiveStrength`, `PowderStrength`, `EjectionStrength`,
+  `StaticPressureStrength`, `StaticPressureRelaxation`, `StaticPressureIterations`,
+  `ColorMixingStrength`, `StrictContactCheck`, `DestructionByAge`. Setters respect the world lock.
+- Particles: `b2ParticleSystem_CreateParticle( systemId, &def ) -> int` (current index),
   `_DestroyParticle( systemId, index )` (sets zombie flag, removed in the next step),
-  `_DestroyParticlesInShape( systemId, const b2ShapeProxy*, b2Transform )`,
-  `_GetParticleCount`, `_SetParticleFlags/GetParticleFlags`, `_ApplyForce`, `_ApplyLinearImpulse`
-  (single particle and index range), lifetime get/set.
-- Buffers: `b2Vec2* _GetPositions`, `_GetVelocities`, `b2ParticleColor* _GetColors`,
-  `const uint32_t* _GetFlags`, `const float* _GetWeights`, `void** _GetUserData`,
-  `const int* _GetGroupIndices`, and `_GetContacts` / `_GetBodyContacts` + counts.
+  `_DestroyOldestParticle( systemId, index )`, `_DestroyParticlesInShape( systemId, const b2ShapeProxy*,
+  b2Transform ) -> int`, `_GetParticleCount`, `_Set/GetParticleFlags`, `_GetParticleGroup`,
+  `_Get/SetParticlePosition`, `_Get/SetParticleVelocity`, `_Set/GetParticleLifetime`,
+  `_GetExpirationTimes`, `_GetIndicesByExpirationTime`, `_ExpirationTimeToLifetime`,
+  `_GetAllParticleFlags`, `_GetAllGroupFlags`, `_ApplyForce`, `_ApplyForceRange`,
+  `_ApplyLinearImpulse`, `_ApplyLinearImpulseRange`, `_ComputeAABB`, `_ComputeCollisionEnergy`.
+- Buffers: `const b2Vec2* _GetPositions`, `const b2Vec2* _GetVelocities`, `b2Vec2* _GetMutablePositions`,
+  `b2Vec2* _GetMutableVelocities`, `b2ParticleColor* _GetColors`, `const uint32_t* _GetFlags`,
+  `const float* _GetWeights`, `void** _GetParticleUserData`, `const int* _GetGroupIndices`,
+  `_GetContacts` / `_GetBodyContacts` / `_GetPairs` / `_GetTriads` + counts.
   **Buffer pointers and particle indices are invalidated by `b2World_Step` and by particle
   creation/destruction** (particles are re-sorted). This is the main behavioural difference from LF.
 - Stable references (replaces LF `b2ParticleHandle`): `b2ParticleSystem_GetParticleHandle( systemId, index ) -> int`
   (lazily allocates a slot), `_GetParticleIndex( systemId, handle ) -> int` (`B2_NULL_INDEX` once the
   particle is destroyed), `_ReleaseParticleHandle`. Per-particle `userData` is also carried through sorts.
 - Queries: `b2ParticleSystem_OverlapAABB( systemId, aabb, fcn, ctx )`,
-  `_OverlapShape( proxy, xf, … )`, `_CastRay( origin, translation, fcn, ctx )`, `_ComputeAABB`.
+  `_OverlapShape( systemId, proxy, xf, fcn, ctx )` (particle centers inside the shape),
+  `_CastRay( systemId, origin, translation, fcn, ctx )` (as LF `RayCast`). Callbacks
+  `b2ParticleQueryFcn( int index, void* ctx ) -> bool` and
+  `b2ParticleCastResultFcn( int index, b2Vec2 point, b2Vec2 normal, float fraction, void* ctx ) -> float`.
 - Groups: `b2CreateParticleGroup( systemId, &def )`, `b2DestroyParticleGroup` (destroys its particles),
-  `b2ParticleGroup_IsValid`, `_GetParticleCount`, `_GetMass`, `_GetInertia`, `_GetCenter`,
-  `_GetLinearVelocity`, `_GetAngularVelocity`, `_GetTransform`, `_ApplyForce`, `_ApplyLinearImpulse`,
-  `_Get/SetFlags`, `_Get/SetUserData`, `b2JoinParticleGroups( a, b )`, `b2SplitParticleGroup( g )`.
+  `b2JoinParticleGroups( a, b )`, `b2SplitParticleGroup( g )`, `b2ParticleSystem_GetParticleGroupCount`,
+  `_GetParticleGroups( ids, capacity )`, `b2ParticleGroup_IsValid`, `_GetParticleSystem`,
+  `_GetParticleCount`, `_GetMass`, `_GetInertia`, `_GetCenter`, `_GetLinearVelocity`,
+  `_GetAngularVelocity`, `_GetLinearVelocityFromPoint`, `_GetTransform`, `_ApplyForce`,
+  `_ApplyLinearImpulse`, `_Get/SetFlags`, `_Get/SetUserData`, `_GetAllParticleFlags`, `_DestroyParticles`.
 - Debug draw: new optional `DrawParticlesFcn( const b2Vec2* centers, b2Pos origin, float radius,
   const b2ParticleColor* colors, int count, void* context )` + `bool drawParticles` on `b2DebugDraw`
   (falls back to `DrawPointFcn` per particle when NULL).
@@ -181,24 +198,26 @@ Per-iteration stage order (LF `b2ParticleSystem::Solve` order, `dt = stepDt / it
 
 | stage | kind | notes |
 |---|---|---|
-| lifetimes, zombie removal + compaction | serial | as LF `SolveLifetimes`, `SolveZombie`; removes empty groups, remaps pairs/triads/handles |
+| lifetimes (first iteration only), zombie removal + compaction | serial | as LF `SolveLifetimes`, `SolveZombie`; removes empty groups, remaps pairs/triads/handles |
 | sort + rows + strips | serial (gather parallel later) | §4 |
 | find contacts | per-strip, then serial concat | §6 |
 | find body contacts | per-strip, then serial concat + wake bodies | §7 |
+| strict contact check | per-strip, before the concat | as LF `RemoveSpuriousBodyContacts`, when `strictContactCheck` |
 | compute weights | colored (+ body contacts per-strip) | |
 | depth (`needsUpdateDepth` groups) | serial | as LF `ComputeDepth` |
 | reactive pairs/triads | serial | as LF |
 | force | per-strip | `v += dt * invMass * f` |
-| viscous, repulsive, powder, tensile (2 passes), solid, colour mixing | colored | as LF |
+| pending forces | serial | forces added during the previous iteration (barrier), as LF `SolveForce` |
+| viscous (+ body contacts per-strip), repulsive, powder, tensile (clear per-strip + 2 colored passes), solid, colour mixing | colored | as LF |
 | gravity | per-strip | world gravity × `gravityScale` |
-| static pressure | colored × `staticPressureIterations` | as LF |
+| static pressure | per-strip × min(8, `staticPressureIterations`) + serial rest | as LF, Jacobi double buffer, see notes |
 | pressure | per-strip (accumulate limits) + colored (apply) + body contacts per-strip | as LF |
 | damping, extra damping | colored + body contacts per-strip | Gauss-Seidel inside strip order |
 | elastic, spring | serial | pairs/triads have no spatial locality |
 | limit velocity | per-strip | |
-| rigid damping, barrier | serial | |
+| rigid statistics, rigid damping, barrier | serial | |
 | collision | per-strip | §7 |
-| rigid | serial aggregate + per-strip apply | |
+| rigid | serial per group + per-strip apply | |
 | wall | per-strip | |
 | integrate positions | per-strip | `p += dt * v` |
 
@@ -268,6 +287,9 @@ If tests show tunnelling with fast kinematic bodies, revisit.
   `b2GrowableBuffer`, stuck-particle detection and `b2Stat` are dropped in favour of `b2Array`.
 - Iterations are a system property, not a `b2World_Step` argument.
 - Collision uses relative velocity instead of the previous body transform (§7).
+- (M2) Split moves particles to new groups instead of cloning them; handles are only reused after
+  release; pairs and triads keep sorted indices; barrier reactions use a pending-force list; queries use
+  `b2ShapeProxy` regions and v3 style callbacks; lifetimes do not advance while paused. See the M2 notes.
 
 ## 9. Touch points in upstream files (keep minimal)
 
@@ -376,3 +398,149 @@ stored. The gather is serial (M3).
 particle iteration unless noted) agree closely: a pool settles at mean particle height 0.2457 (LF
 0.2461); a density 0.4 box floats at 0.678 (LF 0.679), and at 1.037 with 3 iterations (LF 1.036);
 the box lowers the particles under it from 0.248 to 0.227 (LF 0.246 to 0.223).
+
+### M2 notes
+
+Notes from implementing M2 (the remaining LiquidFun features), recording where the code deviates from
+or refines the sections above. Comparison numbers against the LiquidFun reference are at the end.
+
+**Files.** `src/particle_pairs.c` (pairs, triads, Voronoi diagram port, connection filters, reactive,
+elastic, spring, barrier and pending-force stages, index remapping), `src/particle_query.c` (query
+index, `OverlapAABB`, `OverlapShape`, `CastRay`, `DestroyParticlesInShape`, `ComputeCollisionEnergy`,
+the in-step cell enumeration). The other stages are appended to `particle_solve.c`; join, split and the
+group functions to `particle_group.c`; lifetimes, handles and getters/setters to `particle_system.c`.
+`particle_step.c` only gained table rows, the static pressure stage wrappers and two condition kinds
+(`b2_particleStageNeedsStrictContactCheck` and the per-row static pressure iteration bits).
+`particle_sort.c` only gained the lazy buffer gathers and a call to `b2RemapParticlesAfterSort` at the
+marked place. Scenes shared by samples and tests are in `shared/particle_scenes.c`; the samples app
+registers them in `samples/sample_particles.cpp` and draws particles with an instanced disc shader
+(`samples/data/particle.vs/.fs`) through `DrawParticlesFcn`.
+
+**Lazy persistent buffers.** `staticPressures`, `depths`, `expirationTimes` and `handles` live in
+`b2ParticleBuffers` (front and back), so the sort gathers them and zombie compaction compacts them.
+`accumulations2` (tensile) and `staticPressureScratch` are transient. Buffers are requested when a flag
+is first added (`SetParticleFlags` / `SetGroupFlags` side effects as LF; the static pressure buffer is
+requested with the flag instead of inside the solve so stages never allocate) and again when the first
+capacity is reserved.
+
+**Pairs and triads.** Pairs keep `indexA < indexB` and triads `indexA < indexB < indexC` (the triad
+vertex data is permuted with the indices). LiquidFun keeps the creation order, which only matters for
+duplicate detection: with normalized indices `Unique` after the stable sort also removes duplicates that
+LiquidFun keeps when the same pair or triad is created in a different order (reactive particles). They
+are remapped through the inverse permutation after every sort and through the compaction map (dropping
+connections to removed particles, preserving order). The serial elastic and spring stages iterate them
+in array order. The Voronoi diagram is a direct port, with a FIFO growing like `b2StackQueue`; it
+returns no triads when no generator is necessary, where LiquidFun has undefined behavior. Elastic uses
+the exact `1 / sqrtf` where LiquidFun uses `b2InvSqrt`; spring skips coincident particles where
+LiquidFun divides by zero.
+
+**Group creation, join and split.** LiquidFun calls `UpdateContacts( true )` before connecting new
+particles. Outside the step the sorted contacts are stale, so `b2FindParticleContactsInSet` finds the
+contacts among the particles of the groups involved (a local 64-bit grid sort, same weight arithmetic as
+the contact kernel, zombies skipped). Contacts are only computed when pair flags are present (triads
+use the Voronoi diagram). The connection set is "particles of the new group", "particles of groups A and
+B" (join filter: one particle in A, one not) or "all particles" (reactive filter). Creating a group into
+an existing group (`groupId`) creates a temporary group and joins it, as LiquidFun. The group being
+created has an internal `b2_particleGroupBeingCreated` flag (bit 5) so that destruction by age at the
+maximum count cannot destroy it while it has no particles yet. Split runs LiquidFun's list merging over
+the group's contacts; instead of cloning particles into new groups (new indices, zombies), the particles
+of each non-surviving component are moved to a new group, so indices, pairs, triads and handles are
+unchanged. New groups get the group flags and user data, strength 1 and an identity transform as
+LiquidFun. A split solid group is marked for a depth update (LiquidFun does this through the zombie
+clones). Two point proxies without radius are stroked as LiquidFun edges; LiquidFun's multi-shape
+groups (`shapes`, `shapeCount`) are not ported (create several groups into one `groupId` instead).
+
+**Static pressure.** LiquidFun's iteration is a Jacobi iteration (accumulate all contacts with the
+previous values, then update all particles). It runs as one per-strip stage per iteration with double
+buffered values (even iterations read `staticPressures` and write the scratch buffer, odd iterations the
+reverse); each strip gathers the contacts of strips s - 1 and s in contact order and writes only its own
+particles, so the sums are the same as LiquidFun's scatter. The table has 8 such rows (the LiquidFun
+default iteration count), each gated on `iteration < staticPressureIterations`; a serial stage runs the
+remaining iterations and swaps the buffers when the count is odd.
+
+**Rigid groups.** LiquidFun computes group statistics lazily on first use in an iteration, which for a
+rigid group touching anything is `SolveRigidDamping`, and otherwise `SolveRigid` (after collision). A
+serial "rigid statistics" stage computes all group aggregates in one ordered pass just before rigid
+damping, so a free-flying rigid group uses its statistics from before collision (collision cannot touch
+it anyway). Rigid damping and barrier are serial and apply body impulses immediately (Gauss-Seidel as
+LiquidFun) since no task runs concurrently. `b2Rot( angle )` uses `cosf/sinf` as LiquidFun. Rigid
+damping is a single sequential-impulse sweep, so the rotation a rigid group picks up on impact depends on
+the contact order; our order (particle index, i.e. grid order with the longer axis major) differs from
+LiquidFun's (fixture, then y-major tag order), and rotation after impacts can differ noticeably while
+translation agrees (see numbers).
+
+**Barrier.** The candidates of a barrier pair are the particles in the cells of the two pair particles
+plus one cell around, as LiquidFun's `GetInsideBoundsEnumerator`, found by binary search in the sorted
+keys of the current iteration (positions are only integrated at the end of the iteration, so the keys
+are current). LiquidFun applies the reaction `-f / dt` with `ParticleApplyForce`, which it integrates in
+the next `SolveForce`. Since user forces here apply in every iteration and are cleared after the step,
+the barrier reactions are kept in a separate pending-force list (remapped on sort and compaction) that
+is applied once at the force position of the next iteration, possibly in the next step.
+
+**Lifetimes.** Expiration times follow LiquidFun exactly (32.32 fixed point time, quantized lifetimes,
+negative creation times for infinite lifetimes). `indexByExpirationTime` holds particle indices, so it
+is remapped through the inverse permutation after each sort and filtered on compaction like
+LiquidFun's `SolveZombie`. Tracking is lazy: it starts with the first finite lifetime, with
+`destroyByAge` and `maxCount > 0` at particle creation, or when `SetMaxParticleCount` /
+`SetDestructionByAge` enable that combination (LiquidFun tracks every particle as soon as `destroyByAge`
+is set, the default). Particles that existed before tracking started get expiration time 0, i.e. they
+count as older than all later particles. The lifetimes stage runs in the first iteration of a step;
+paused systems do not advance time (LiquidFun does, because `SolveLifetimes` runs before the paused
+check; the driver skips paused systems and was left untouched). `DestroyOldestParticle` sorts the order
+first when it is stale; LiquidFun uses the stale order, which makes a full system destroy the particle
+created just before instead of the oldest when several particles are created in one step. The sort
+breaks ties by particle index (LiquidFun's `std::sort` is unspecified), so among particles created in
+the same granularity tick the choice is spatial. When the system is full, creation destroys the oldest
+particle and compacts immediately as LiquidFun.
+
+**Handles.** A per-particle handle buffer (gathered by the sort, compacted on removal) and a handle
+table (handle -> index). The table is updated after every sort and compaction. When a particle is
+destroyed its handle maps to `B2_NULL_INDEX`; handles are only reused after
+`b2ParticleSystem_ReleaseParticleHandle`, so a stale handle never refers to another particle (LiquidFun
+frees the handle object with the particle).
+
+**Queries.** Outside the step the particles have moved since the last sort, so the first query builds
+a query index (keys of the current positions with the same grid as the sort, sorted index order; the
+sort is skipped when the keys are already in order, which is the common case) and reuses it until the
+particle state changes (`system->stamp`). Queries iterate the rows of the query box with a binary
+search per row. Queries are not thread safe with each other (the index is a cache). `OverlapAABB` uses
+LiquidFun's strict inequalities. `OverlapShape` and `DestroyParticlesInShape` test particle centers with
+LiquidFun's `TestPoint` semantics (circle, capsule, polygon half spaces, rounded polygons with
+`b2PointInPolygon`). `CastRay` copies LiquidFun's maths, including hitting discs of one diameter; the
+callback returns -1 to ignore a particle as `b2World_CastRay` (LiquidFun would terminate).
+`ComputeAABB` keeps the M1 radius margin (LiquidFun adds the diameter).
+
+**Strict contact check.** Runs per strip on the strip output before the merge: stable sort of each
+particle's body contacts by decreasing weight, then LiquidFun's predicate (at most 4 contacts per
+particle because of LiquidFun's post-increment, projection test with `TestPoint` then `ComputeDistance <
+linear slop`). Segments and chain segments have no area for `TestPoint`, as LiquidFun edges.
+
+**Body coupled passes.** Viscous and extra damping have per-strip body stages with the deferred
+impulses of M1; rigid damping writes bodies directly from its serial stage.
+
+**Buffer access (M1 nit).** `GetPositions` / `GetVelocities` now return const pointers and no longer
+invalidate the group aggregate cache. `GetMutablePositions` / `GetMutableVelocities` (and the single
+particle setters) bump the system stamp, which invalidates group aggregates and the query index.
+
+**Group fill.** Polygon fills now extend the fill AABB by LiquidFun's polygon skin (`2 * linear slop`), so
+lattice points on the upper boundary are included as in LiquidFun (the M1 note on boundary rows). The
+color mixing scene now has exactly LiquidFun's particle count (468).
+
+**Not ported.** Stuck particle detection, user supplied buffers, contact/destruction listeners and filters
+(§8), multi-shape group definitions, LiquidFun's `b2ParticleGroupDef::shapes`. Recording and snapshots
+still do not cover particles.
+
+**Fidelity check (M2).** Same scenes against the LiquidFun reference (`liquidfun-rebase`, 1 particle
+iteration, radius 0.05; programs in the session scratchpad). LiquidFun first, then this port:
+elastic block on the floor after 3 s keeps a height of 0.587 / 0.569 (water 0.120 / 0.124), 200 / 200
+triads; spring block 94 / 94 pairs, max stretch 0.212 / 0.211, height 0.191 / 0.190; viscous shear mean
+speed after 20 steps 0.876 / 0.879 (water 0.9795 / 0.9798); two overlapping particles after 10 steps:
+powder 0.481 / 0.480, repulsive in different groups 1.429 / 1.430, same group and water stay at 0.030;
+tensile blob max radius 0.5303 -> 0.4508 / 0.4500 (water unchanged); static pressure column max weight
+2.81 / 2.93 and mean height 1.127 / 1.065 (water 4.73 / 4.62 and 0.553 / 0.578); color mixing 312 of
+468 / 312 of 468 mixed particles; barrier: 0 / 0 crossings, 113 / 113 without the barrier flag; solid
+group depth max 0.4495 / 0.4500, intruder ejection speed after one step 2.63 / 2.64 (the following
+cavity motion is chaotic); rigid circle rolling on the floor: angle after 2 s -1.1019 / -1.1022; rigid
+box floating in water: center (0.121, 0.481) / (0.113, 0.494), angle -0.007 / -0.062. A rigid circle
+falling on a ramp reaches the same place but its rotation after the impacts differs (contact order,
+see Rigid groups).
