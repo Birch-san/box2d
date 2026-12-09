@@ -383,7 +383,8 @@ body (momentum was not transferred); per §7 the impulse goes to the body instea
 not push bodies. Bodies hit by collisions are woken in the serial apply stage, which then refreshes the
 cached body references. Chain segments are one-sided for this ray cast (v3 semantics).
 
-**dt = 0 and paused.** Zombies are removed even when paused (as LiquidFun) or when dt = 0, but the
+**dt = 0 and paused.** Zombies are removed (and, since the M2/M3 merge, lifetimes advance) even when
+paused (as LiquidFun) or when dt = 0, but the
 iterations are skipped when dt = 0 (LiquidFun would divide by zero in its critical velocity and zero
 all velocities in `LimitVelocity`).
 
@@ -755,3 +756,14 @@ fluid, and through it the rigid group, still depends on the grid order. Sorting 
 contacts of the rigid damping stage in the same way as well (tried) did not bring the water scenes
 closer to LiquidFun (-0.089 / -0.098 in the container scene, the floating box got worse) and was not
 kept. The positions after 2 s agree with LiquidFun within about 0.1 in all scenes.
+
+**Strip target benchmark (merged branch).** `benchmark -b=<name> -t=8 -r=3`, Release, Apple Silicon,
+best of 3 ms for the whole run, the two targets built from the same sources and run interleaved twice
+(the machine was shared with other jobs, load average 5 to 8, so single runs are noisy; second round):
+
+| benchmark | target | 1 worker | 2 | 4 | 8 |
+|---|---|---|---|---|---|
+| particle_dam | 1024 | 2862 | 1499 | 831 | 568 |
+| particle_dam | 256 | 2842 | 1479 | 801 | 535 |
+| particle_dam_large | 1024 | 5201 | 2704 | 1477 | 988 |
+| particle_dam_large | 256 | 5068 | 2640 | 1433 | 943 |
