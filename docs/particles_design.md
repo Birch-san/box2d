@@ -328,7 +328,8 @@ resting on walls (a settled pool's maximum particle speed 0.30 → 0.04 m/s afte
 Remaining limits: a body whose velocity changes a lot within the step (a hard impact) can still move
 further than predicted, which the penetration rule only resolves up to a particle radius; thin shapes
 in contact with each other (a paddle touching the floor) can push a penetrating particle out through
-the wrong face; a body moving faster than its fat AABB margin is covered by the moving margin.
+the wrong face; the prediction is linear in the velocity, so a body that accelerates hard during
+the step is predicted with the error of a one step lag.
 
 ## 8. Deliberate deviations from LiquidFun
 
@@ -814,3 +815,7 @@ best of 3 ms for the whole run, the two targets built from the same sources and 
 | particle_dam | 256 | 2842 | 1479 | 801 | 535 |
 | particle_dam_large | 1024 | 5201 | 2704 | 1477 | 988 |
 | particle_dam_large | 256 | 5068 | 2640 | 1433 | 943 |
+
+**Final benchmark (tip, strip target 256, after the collision prediction fix).** Same method, best of
+3, two rounds, the better per cell (machine shared, load average 6 to 8): particle_dam 2843 / 1486 /
+793 / 526 ms and particle_dam_large 5079 / 2634 / 1438 / 972 ms for 1 / 2 / 4 / 8 workers.
