@@ -94,7 +94,23 @@ static bool b2TestPointInProxy( const b2ShapeProxy* proxy, const b2Polygon* poly
 		return b2PointInCapsule( &capsule, point );
 	}
 
-	return b2PointInPolygon( polygon, point );
+	if ( polygon->radius > 0.0f )
+	{
+		// Rounded polygon
+		return b2PointInPolygon( polygon, point );
+	}
+
+	// As LiquidFun b2PolygonShape::TestPoint
+	for ( int i = 0; i < polygon->count; ++i )
+	{
+		float dot = b2Dot( polygon->normals[i], b2Sub( point, polygon->vertices[i] ) );
+		if ( dot > 0.0f )
+		{
+			return false;
+		}
+	}
+
+	return true;
 }
 
 // As LiquidFun CreateParticleForGroup

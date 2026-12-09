@@ -63,6 +63,9 @@ float StepTreeCast( b2WorldId worldId, int stepCount );
 void DestroyTreeCast( void );
 b2TreeStats GetTreeCastBenchmarkStats( void );
 
+b2Capacity GetParticleDamCapacity( void );
+void CreateParticleDam( b2WorldId worldId );
+
 b2Capacity GetTileWorldCapacity( void );
 void CreateTileWorld( b2WorldId worldId );
 float StepTileWorld( b2WorldId worldId, int stepCount );

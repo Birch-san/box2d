@@ -1459,6 +1459,7 @@ static void DrawMenuBar( SampleContext* context )
 			ImGui::MenuItem( "Body Names", nullptr, &context->debugDraw.drawBodyNames );
 			ImGui::MenuItem( "Graph Colors", nullptr, &context->debugDraw.drawGraphColors );
 			ImGui::MenuItem( "Islands", nullptr, &context->debugDraw.drawIslands );
+			ImGui::MenuItem( "Particles", nullptr, &context->debugDraw.drawParticles );
 			ImGui::Separator();
 			ImGui::MenuItem( "Contact Points", nullptr, &context->debugDraw.drawContacts );
 			ImGui::MenuItem( "Contact Normals", nullptr, &context->debugDraw.drawContactNormals );

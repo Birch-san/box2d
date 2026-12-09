@@ -946,6 +946,31 @@ public:
 static int benchmarkBuoyancy =
 	RegisterSampleWithCapacity( "Benchmark", "Buoyancy", BenchmarkBuoyancy::Create, GetBuoyancyCapacity );
 
+class BenchmarkParticleDam : public Sample
+{
+public:
+	explicit BenchmarkParticleDam( SampleContext* context )
+		: Sample( context )
+	{
+		if ( m_context->restart == false )
+		{
+			m_context->camera.center = { 0.0f, 7.0f };
+			m_context->camera.zoom = 9.0f;
+			m_context->enableSleep = false;
+		}
+
+		CreateParticleDam( m_worldId );
+	}
+
+	static Sample* Create( SampleContext* context )
+	{
+		return new BenchmarkParticleDam( context );
+	}
+};
+
+static int benchmarkParticleDam =
+	RegisterSampleWithCapacity( "Benchmark", "Particle Dam", BenchmarkParticleDam::Create, GetParticleDamCapacity );
+
 class BenchmarkJointGrid : public Sample
 {
 public:

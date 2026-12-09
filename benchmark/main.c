@@ -54,6 +54,7 @@ static void MinProfile( b2Profile* p1, const b2Profile* p2 )
 	p1->transforms = b2MinFloat( p1->transforms, p2->transforms );
 	p1->refit = b2MinFloat( p1->refit, p2->refit );
 	p1->sleepIslands = b2MinFloat( p1->sleepIslands, p2->sleepIslands );
+	p1->particles = b2MinFloat( p1->particles, p2->particles );
 }
 
 // Match a name=value option in either its short or long spelling. Returns the value or NULL.
@@ -170,6 +171,7 @@ int main( int argc, char** argv )
 		{ "tile_world", GetTileWorldCapacity, CreateTileWorld, StepTileWorld, 300, DestroyTileWorld },
 		{ "sleep", GetSleepCapacity, CreateSleep, StepSleep, 300 },
 		{ "buoyancy", GetBuoyancyCapacity, CreateBuoyancy, StepBuoyancy, 600 },
+		{ "particle_dam", GetParticleDamCapacity, CreateParticleDam, NULL, 300 },
 	};
 
 	int benchmarkCount = ARRAY_COUNT( benchmarks );
@@ -201,6 +203,7 @@ int main( int argc, char** argv )
 		.refit = FLT_MAX,
 		.bullets = FLT_MAX,
 		.sleepIslands = FLT_MAX,
+		.particles = FLT_MAX,
 	};
 
 	b2Profile* profiles = malloc( maxSteps * sizeof( b2Profile ) );
@@ -472,8 +475,9 @@ int main( int argc, char** argv )
 			printf( "query visits per step: %d node, %d leaf\n", stats.nodeVisits / stepCount, stats.leafVisits / stepCount );
 		}
 
-		printf( "body %d / shape %d / contact %d / joint %d / stack %d\n", counters.bodyCount, counters.shapeCount,
-				counters.contactCount, counters.jointCount, counters.stackUsed );
+		printf( "body %d / shape %d / contact %d / joint %d / stack %d / particle %d / enqueue %d\n", counters.bodyCount,
+				counters.shapeCount, counters.contactCount, counters.jointCount, counters.stackUsed, counters.particleCount,
+				counters.enqueueCount );
 		printf( "color counts:" );
 		for ( int c = 0; c < ARRAY_COUNT( counters.colorCounts ); ++c )
 		{

@@ -2068,3 +2068,84 @@ b2TreeStats GetTileWorldBenchmarkStats( void )
 {
 	return g_tileWorld.stats;
 }
+
+b2Capacity GetParticleDamCapacity( void )
+{
+	b2Capacity c = {
+		.staticShapeCount = 4,
+		.dynamicShapeCount = 16,
+		.staticBodyCount = 1,
+		.dynamicBodyCount = 16,
+		.contactCount = 64,
+		.arenaByteCount = ( BENCHMARK_DEBUG ? 128 : 2048 ) * 1024,
+	};
+
+	return c;
+}
+
+// A dam break of more than 50k particles in a closed box, with a few floating bodies.
+void CreateParticleDam( b2WorldId worldId )
+{
+	b2World_EnableSleeping( worldId, false );
+
+	float halfWidth = 12.0f;
+	float height = 14.0f;
+	float t = 0.5f;
+
+	{
+		b2BodyDef bodyDef = b2DefaultBodyDef();
+		b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+		b2ShapeDef shapeDef = b2DefaultShapeDef();
+
+		b2Polygon floor = b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, -0.5f * t }, b2Rot_identity );
+		b2Polygon ceiling =
+			b2MakeOffsetBox( halfWidth + t, 0.5f * t, (b2Vec2){ 0.0f, height + 0.5f * t }, b2Rot_identity );
+		b2Polygon left =
+			b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ -halfWidth - 0.5f * t, 0.5f * height }, b2Rot_identity );
+		b2Polygon right =
+			b2MakeOffsetBox( 0.5f * t, 0.5f * height + t, (b2Vec2){ halfWidth + 0.5f * t, 0.5f * height }, b2Rot_identity );
+		b2CreatePolygonShape( groundId, &shapeDef, &floor );
+		b2CreatePolygonShape( groundId, &shapeDef, &ceiling );
+		b2CreatePolygonShape( groundId, &shapeDef, &left );
+		b2CreatePolygonShape( groundId, &shapeDef, &right );
+	}
+
+	b2ParticleSystemDef systemDef = b2DefaultParticleSystemDef();
+	systemDef.radius = 0.03f;
+	b2ParticleSystemId systemId = b2CreateParticleSystem( worldId, &systemDef );
+
+	// 12 x 9 meters at the default stride of 0.045 is about 53k particles
+	float blockHalfWidth = BENCHMARK_DEBUG ? 1.0f : 6.0f;
+	float blockHalfHeight = BENCHMARK_DEBUG ? 1.0f : 4.5f;
+	b2Polygon block = b2MakeBox( blockHalfWidth, blockHalfHeight );
+	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
+	groupDef.shape = b2MakeProxy( block.vertices, block.count, 0.0f );
+	groupDef.position = (b2Vec2){ -halfWidth + blockHalfWidth + 0.05f, blockHalfHeight + 0.05f };
+	b2CreateParticleGroup( systemId, &groupDef );
+
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = b2_dynamicBody;
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	shapeDef.density = 0.5f;
+
+	for ( int i = 0; i < 6; ++i )
+	{
+		bodyDef.position = (b2Pos){ 2.0f + 1.5f * i, 1.0f + 0.7f * ( i % 2 ) };
+		b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+		if ( i % 3 == 0 )
+		{
+			b2Circle circle = { { 0.0f, 0.0f }, 0.4f };
+			b2CreateCircleShape( bodyId, &shapeDef, &circle );
+		}
+		else if ( i % 3 == 1 )
+		{
+			b2Polygon box = b2MakeBox( 0.5f, 0.3f );
+			b2CreatePolygonShape( bodyId, &shapeDef, &box );
+		}
+		else
+		{
+			b2Capsule capsule = { { -0.4f, 0.0f }, { 0.4f, 0.0f }, 0.2f };
+			b2CreateCapsuleShape( bodyId, &shapeDef, &capsule );
+		}
+	}
+}

@@ -296,3 +296,83 @@ creation/destruction, `b2_stepParticles` in `b2AdvanceStep` and the `b2World_Ste
   Report ms/step for 1/2/4/8 workers, SIMD on/off, native and WASM.
 - **M4 — box2d3-wasm bindings.** box2cpp regeneration, embind glue incl. zero-copy typed-array
   views over particle buffers, d.ts, debug draw, integration test, demo.
+
+## Implementation notes
+
+Notes from implementing M1, recording where the code deviates from or refines the sections above.
+
+**Touch points (§9).** In addition to the listed files: `src/types.c` (one line, `drawParticles`
+defaults to true in `b2DefaultDebugDraw`), and a small `b2TryGetWorld( int index )` helper in
+`physics_world.c/.h` because `b2_worlds` is static and particle id validation must not assert on a
+free world slot. `samples/sample_benchmark.cpp` gains a "Particle Dam" sample and `samples/sample.cpp`
+a "Particles" debug draw menu item.
+
+**Step cursor (§5).** `b2StepContext` is memset at the start of every step, so the coroutine cursor
+(`b2ParticleStepContext`) lives in `b2World::particleStepContext`. `b2StepContext` only gains
+`particleTicks`. The stage table rows have one extra field, `conditions`, gating on system state
+(forces present, contacts present, body contacts present) so empty batches are not staged.
+
+**API (§2).** `b2ParticleSystem_GetUserData/SetUserData` are the system user data (v3 idiom), so the
+per-particle user data buffer is `b2ParticleSystem_GetParticleUserData`. `b2ParticleDef` also has
+`internalValue` and `b2DefaultParticleDef()` (principle 2). `b2ParticleSystem_GetParticleGroup` and
+`b2ParticleSystem_GetOrigin` were added. Range variants are `_ApplyForceRange` and
+`_ApplyLinearImpulseRange`; `_ApplyForceRange` skips wall particles where LiquidFun asserts.
+
+**Grid keys (§4).** Cell coordinates are computed in double and cells are aligned to multiples of the
+diameter in the system frame (not to the AABB lower bound). Two particles closer than the diameter
+then always land in cells at most one apart, so the contact finder is exact (a brute force test
+checks this, including far from the origin and with clamping). Aligned cells also keep keys stable
+from one iteration to the next. `minorBits` is at most 30 and both coordinates are clamped.
+
+**Contact weight (§6).** The kernel uses `1 / sqrtf( d² )` where LiquidFun used the approximate
+`b2InvSqrt` (one Newton step, ~0.2% error). Coincident particles get weight 1 and a zero normal where
+LiquidFun produced inf/NaN. Contacts are emitted in strictly increasing (a, b) order.
+
+**Forces.** As §5, forces are applied in every iteration with the sub-step and cleared after the last
+iteration. LiquidFun only applied them in the first iteration (with the sub-step dt), so with
+`iterationCount > 1` LiquidFun applied a fraction of the force; that is not reproduced.
+
+**Body contacts (§7).** Each strip queries the trees once into a candidate shape list (with the body
+kinematics), then loops particles outer and candidates inner, so body contacts come out sorted by
+particle index without a sort. The effective mass uses `bodySim->invMass/invInertia` (v3 inertia is
+about the center of mass, which is what LiquidFun computed by subtracting `m |localCenter|²`).
+`b2ParticleShapeDistance` ports LiquidFun exactly for circles, segments, chain segments (two-sided,
+like the LiquidFun chain) and polygons; rounded polygons and capsules subtract their radius. Touched
+dynamic bodies are woken in the serial merge stage. Deferred impulses are applied with the maths of
+`b2Body_ApplyLinearImpulse`, including the max linear speed clamp.
+
+**Collision (§7).** The query box is the swept strip AABB grown by the linear slop, and each relative
+ray is rejected against the shape AABB before `b2RayCastShape`. v3 reports a ray that starts inside a
+shape as a hit with a zero normal; those are ignored, matching LiquidFun whose ray casts report no hit
+from inside. LiquidFun added `m (v_old - v_new) / dt` to the particle's own force buffer instead of the
+body (momentum was not transferred); per §7 the impulse goes to the body instead. Wall particles do
+not push bodies. Bodies hit by collisions are woken in the serial apply stage, which then refreshes the
+cached body references. Chain segments are one-sided for this ray cast (v3 semantics).
+
+**dt = 0 and paused.** Zombies are removed even when paused (as LiquidFun) or when dt = 0, but the
+iterations are skipped when dt = 0 (LiquidFun would divide by zero in its critical velocity and zero
+all velocities in `LimitVelocity`).
+
+**Groups.** `groupId` in `b2ParticleGroupDef` (and `b2ParticleDef`) adds the particles to the existing
+group; with index set groups this is equivalent to LiquidFun's create and `JoinParticleGroups`
+(pairs and triads aside, M2). `b2DestroyParticleGroup` flags the particles as zombies, detaches them and
+frees the group id immediately. Group aggregates are computed lazily for all groups of a system by one
+ordered pass and cached with a system stamp. Polygon fill uses LiquidFun's half-space `TestPoint`; the
+fill AABB has no polygon skin radius, so the lattice is the same but float accumulation of the grid
+coordinates can include or exclude a boundary row differently from LiquidFun.
+
+**Task budget.** `B2_MAX_TASKS` (256 enqueues per step) is shared with the rigid body step. With 8
+workers one particle iteration enqueues about 110 tasks (particle_dam: 120 in total per step). With
+more iterations or 32 workers the budget runs out and the driver runs the remaining tasks inline,
+which stays correct and deterministic but serial. M3 should fuse adjacent per-strip stages (force,
+gravity, pressure accumulate, body pressure; limit velocity and collision; wall and integrate) or
+adopt a persistent worker loop.
+
+**Not in M1.** Lifetimes and `destroyByAge` (the system is full when `maxCount` is reached),
+`strictContactCheck`, static pressure, extra damping and all other M2 passes; the def fields are
+stored. The gather is serial (M3).
+
+**Fidelity check.** The same scenes run against the LiquidFun reference (`liquidfun-rebase`, 1
+particle iteration unless noted) agree closely: a pool settles at mean particle height 0.2457 (LF
+0.2461); a density 0.4 box floats at 0.678 (LF 0.679), and at 1.037 with 3 iterations (LF 1.036);
+the box lowers the particles under it from 0.248 to 0.227 (LF 0.246 to 0.223).
