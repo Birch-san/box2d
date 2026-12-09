@@ -376,3 +376,131 @@ stored. The gather is serial (M3).
 particle iteration unless noted) agree closely: a pool settles at mean particle height 0.2457 (LF
 0.2461); a density 0.4 box floats at 0.678 (LF 0.679), and at 1.037 with 3 iterations (LF 1.036);
 the box lowers the particles under it from 0.248 to 0.227 (LF 0.246 to 0.223).
+
+### M3 (performance)
+
+Notes from implementing M3 on branch `liquidfun-perf`. Kept as a separate subsection so the M2 notes
+merge cleanly.
+
+**One task batch per system and step.** The coroutine of §5 staged one batch per parallel stage (two
+per colored stage), about 110 tasks per iteration with 8 workers, which ran into the per step task
+budget of hosts (`B2_MAX_TASKS` = 256 in the built-in scheduler, 128 in the enkiTS glue of the WASM
+bindings). `b2AdvanceParticles` now stages one batch per particle system and step: `min(
+workerCount, count / B2_PARTICLE_PARTICLES_PER_TASK )` tasks, at least one, of `b2_taskParticles`.
+`b2EndParticleSystem` runs on the main thread in the next `b2AdvanceParticles` call.
+`b2ParticleStepContext::stepTaskCount` counts the tasks of the step (tested: 8 workers, 8
+iterations, two systems: 9 tasks, 15 enqueues for the whole step).
+
+The batch uses the persistent worker idiom of `solver.c`:
+
+- The first task to arrive wins a CAS on `orchestratorClaimed` and becomes the orchestrator. It
+  walks the stage table for every iteration. Serial stages run inline on it, with its own
+  `workerIndex`.
+- A per strip stage, each colour of a colored stage, and each parallel loop of a serial stage
+  (`b2ParticleParallelFor`) becomes a *slot*: function, kind, colour, item count, block size. The
+  orchestrator writes the slot into a fresh element of `slots` and publishes it by storing the
+  slot's sequence number (index + 1) to the atomic `stageSequence` (sequentially consistent). It
+  then claims blocks like a worker and spins (`b2Pause`) until the slot's `completionCount` equals
+  its block count.
+- Other tasks spin on `stageSequence` with the solver's back-off (two `b2Pause` per spin, `b2Yield`
+  after five spins), run the latest slot and exit when `stageSequence` is
+  `B2_PARTICLE_DONE_SEQUENCE` (`INT_MAX`).
+- A block is claimed with a CAS on its stamp in `blockStamps` from any value below the slot's
+  sequence to the sequence. Each task starts at a staggered block (`GetWorkerStartIndex` of the
+  solver) and sweeps the ring, so a task tends to get the same strips in every stage. A task adds
+  the number of blocks it ran to `completionCount` once per slot.
+- Why this is safe: a slot is written once before it is published and never reused within the batch
+  (the slot array is sized at staging to `iterationCount * ( 2 * stageCount +
+  B2_PARTICLE_RANGE_SLOTS_PER_ITERATION )`; if it runs out the orchestrator runs the remaining slots
+  inline). Stamps only grow, and the orchestrator publishes a new slot only after every block of the
+  previous one completed, so all blocks of an older slot carry stamps at least as large as that
+  slot's sequence: a task that wakes up late with an old sequence can never claim anything, and it
+  never reads a descriptor that changed. A task that starts after the done sentinel exits at once.
+  The orchestrator alone completes every slot, so a host that runs the tasks of a batch one after
+  another, in any order, works (tests: reverse order with 4 workers, forward order with 8 workers,
+  both on one thread).
+- `workerIndex` passed to stage functions is the task index, unique among the tasks of the batch and
+  `< workerCount`.
+- Strip counts may change between iterations: every slot carries its own item count. `blockStamps`
+  holds `max( count / B2_PARTICLE_STRIP_TARGET + 1, B2_PARTICLE_MAX_RANGE_BLOCKS )` entries
+  (particles are not created during the step, zombie removal only lowers the count); a slot with
+  more blocks gets larger blocks.
+- Results do not depend on which task runs which block: per strip stages write only to their strips,
+  colored slots are separated by the completion wait, and the merged arrays are concatenated in
+  strip order. Hashes are unchanged from M1.
+
+**World structures in serial stages.** Serial stages (zombies, sort, merge with `b2WakeBody`,
+impulse application) now run on whichever thread got the orchestrator role, while the other particle
+tasks only spin on `stageSequence`. Nothing else in the world runs concurrently: `b2_stepParticles`
+is the first phase after `b2_stepBegin`; the deferred tree rebuild task is staged later, in
+`b2_stepSelfPairs` / `b2_stepCollide`, and the previous step joined its tree task before `b2EndStep`
+(`b2EndStep` asserts `treeStaged == false`). The world arena (`world->stack`) is only used by the
+orchestrator. Synchronisation between the main thread, the orchestrator and the workers goes through
+the task system and the sequentially consistent atomics above.
+
+**`b2ParticleParallelFor( world, fcn, context, itemCount, blockSize )`** runs a loop over the tasks
+of the batch when called from a serial stage on the orchestrator, and serially otherwise (for
+example when tests call stage functions directly). The sort and the merge use it. The pair, triad
+and handle remap hook at the end of `b2GatherParticles` stays serial and sees the full permutation;
+the `B2_GATHER` lines are unchanged, the macro now gathers each buffer with a parallel loop.
+
+**Sort (§4).** Fixed blocks of `B2_PARTICLE_SORT_BLOCK_SIZE` (2048) particles, independent of the
+worker count: parallel bounds (four accumulators, min/max are exact so any order gives the same
+bounds), parallel keys with the same double arithmetic (the compiler vectorises it two wide on
+NEON), per block sortedness, AND/OR of the keys and the histogram of the first digit. The LSD radix
+sort is a parallel stable counting sort per digit with per block histograms; offsets are bucket
+major, block minor, which reproduces the serial stable sort exactly. Digits are chosen from the key
+bits in use (from the grid: minor bits plus the bits of the largest major cell): the fewest passes
+of at most 10 bits (the dam: 17 bits, two passes of 9 bits instead of three of 8). Large systems use
+larger blocks (at most `B2_PARTICLE_SORT_MAX_BLOCKS` = 64) so the serial offset pass stays small;
+the sort result does not depend on the blocks. Digits that are constant over all keys are skipped.
+Higher digits of the nearly sorted keys come in long runs, so histogram and scatter keep the run's
+counter in a register (the chain of increments of one counter through memory was the bottleneck).
+
+**Contacts (§6).** `particle_simd.h` gives four wide operations for SSE2 (also WASM via Emscripten
+`-msse2 -msimd128`), NEON and a scalar emulation (`BOX2D_DISABLE_SIMD`), selected by the `B2_SIMD_*`
+macros. The wide kernel loads four consecutive positions, de-interleaves them (`vld2q_f32` /
+shuffles), computes `d² = dx·dx + dy·dy`, `invD = 1 / sqrt( d² )`, `weight = 1 − ( d²·invD
+)·invDiameter` and `normal = invD·d` with the operations and order of the scalar kernel. Add, sub,
+mul, div and sqrt are correctly rounded on all three paths and the build disables contraction
+(`-ffp-contract=off`), so the contacts are bit identical (the brute force test compares bit for bit,
+and the determinism hashes are the same with SIMD on and off). Coincident lanes are selected to
+weight 1 and a zero normal. Contacts are written branch free: all four lanes are stored (transposed
+into the 24 byte contact layout) and the output count advances over the hit lanes only. Loads stay
+inside `[0, runEnd)`: the last chunk of a run is shifted down to end at the run end and the lanes
+before the run are masked. Particles of one cell share the end of run 1 and all of run 2, so the
+cursors advance once per cell. AVX2 was not added: runs are short (a few cells), eight lanes would
+mostly be masked.
+
+**Merge.** Prefix sums are serial, the copies run in parallel over strips. The merged arrays now
+grow geometrically: `b2Array_Resize` reserves the exact count, and while a fluid compresses the
+contact count grows nearly every iteration, so M1 reallocated and copied the 11 MB contact array of
+the dam almost every iteration (most of M1's 0.5 ms merge).
+
+**Body contacts (§7).** Candidates are culled per grid row: the grown box of a candidate maps to a
+cell range (same double arithmetic and clamping as the keys, which is monotone) and so to one key
+range per row, found by binary search. Only the union of the ranges is visited and a particle is
+tested only against candidates whose range contains it. Contacts and their order are unchanged (a
+test compares every strip with the unculled loop). Candidates beyond 32 per strip, and candidates
+with a non-finite box, are not culled.
+
+**Profiling.** Defining `B2_PARTICLE_PROFILE` accumulates the wall time of every stage and of the
+sort sub-steps in the global `b2_particleProfile` (orchestrator only, not thread safe across
+worlds).
+
+**Tuning.** `B2_PARTICLE_STRIP_TARGET` and `B2_PARTICLE_STRIPS_PER_BLOCK` can be overridden with
+`-D`. Claiming one strip per block is best (2 and 4 strips per claim are 5 to 25% slower at 8
+workers). A strip target of 256 is about 5% faster at 4 and 8 workers than 1024, but the strip
+partition sets the processing order of the colored stages, so changing it changes results; the
+default stays 1024 so the M1 determinism hashes hold. Revisit together with the M2 hashes.
+
+**Stage fusion** was not done. Small per strip stages (gravity, pressure accumulate, body pressure,
+limit velocity, integrate) cost 4 to 10 µs each at 8 workers on the dam, mostly the
+publish/claim/wait round trip, about 50 µs per iteration in total (3%). Fusing them needs no stage
+function changes: a table level "fuse with next" flag (or a run of consecutive `PerStrip` rows with
+no serial row between them) could publish one slot whose block runs the stage functions of the run
+in order on the same strips. That is valid because per strip stages only touch their own strips.
+
+**Determinism.** Unchanged hashes for the determinism test: `0x962C23F2` / `0xD3F44FC5` (single
+precision) and `0x3E6D09D0` / `0x682013E2` (double precision), for 1, 2, 4 and 8 workers, both pull
+orders, SIMD on and off, and the WASM build (SSE2 path through WASM SIMD, run in node).
