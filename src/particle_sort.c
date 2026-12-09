@@ -23,19 +23,23 @@
 // The cell coordinates are computed in double. Two particles closer than the diameter then always
 // have cell coordinates that differ by at most one, regardless of rounding.
 
-// Particles per block of the parallel loops of the sort
+// Particles per block of the parallel loops of the sort, at least. Large systems use larger blocks so
+// the serial radix offset computation (blocks * buckets) stays small. The sort result does not depend
+// on the blocks.
 #define B2_PARTICLE_SORT_BLOCK_SIZE 2048
+#define B2_PARTICLE_SORT_MAX_BLOCKS 64
 
 // Radix digits are at most this wide. The digit width is chosen per sort from the key bits in use.
 #define B2_RADIX_MAX_BITS 10
 #define B2_RADIX_MAX_BUCKETS ( 1 << B2_RADIX_MAX_BITS )
 
-// Shared state of the parallel passes of the sort. Blocks are fixed index ranges of
-// B2_PARTICLE_SORT_BLOCK_SIZE particles, independent of the worker count.
+// Shared state of the parallel passes of the sort. Blocks are fixed index ranges of blockSize
+// particles, independent of the worker count.
 typedef struct b2ParticleSortContext
 {
 	b2ParticleSystem* system;
 	int count;
+	int blockSize;
 	int blockCount;
 
 	// Per block bounds, key bit reductions, sortedness and digit histograms
@@ -69,8 +73,8 @@ static void b2ParticleBoundsTask( void* context, int startBlock, int endBlock, i
 
 	for ( int block = startBlock; block < endBlock; ++block )
 	{
-		int start = block * B2_PARTICLE_SORT_BLOCK_SIZE;
-		int end = b2MinInt( start + B2_PARTICLE_SORT_BLOCK_SIZE, count );
+		int start = block * sort->blockSize;
+		int end = b2MinInt( start + sort->blockSize, count );
 		// Four independent accumulators shorten the dependency chain. The combination order is fixed.
 		b2Vec2 lower[4], upper[4];
 		for ( int k = 0; k < 4; ++k )
@@ -123,8 +127,8 @@ static void b2ParticleKeysTask( void* context, int startBlock, int endBlock, int
 
 	for ( int block = startBlock; block < endBlock; ++block )
 	{
-		int start = block * B2_PARTICLE_SORT_BLOCK_SIZE;
-		int end = b2MinInt( start + B2_PARTICLE_SORT_BLOCK_SIZE, count );
+		int start = block * sort->blockSize;
+		int end = b2MinInt( start + sort->blockSize, count );
 
 		// Exact cell coordinates, see the comment at the top
 		for ( int i = start; i < end; ++i )
@@ -174,8 +178,8 @@ static void b2ParticleHistogramTask( void* context, int startBlock, int endBlock
 
 	for ( int block = startBlock; block < endBlock; ++block )
 	{
-		int start = block * B2_PARTICLE_SORT_BLOCK_SIZE;
-		int end = b2MinInt( start + B2_PARTICLE_SORT_BLOCK_SIZE, count );
+		int start = block * sort->blockSize;
+		int end = b2MinInt( start + sort->blockSize, count );
 		int* histogram = sort->histograms + block * sort->bucketCount;
 		memset( histogram, 0, sort->bucketCount * sizeof( int ) );
 
@@ -213,8 +217,8 @@ static void b2ParticleScatterTask( void* context, int startBlock, int endBlock, 
 
 	for ( int block = startBlock; block < endBlock; ++block )
 	{
-		int start = block * B2_PARTICLE_SORT_BLOCK_SIZE;
-		int end = b2MinInt( start + B2_PARTICLE_SORT_BLOCK_SIZE, count );
+		int start = block * sort->blockSize;
+		int end = b2MinInt( start + sort->blockSize, count );
 		int* offsets = sort->histograms + block * sort->bucketCount;
 
 		if ( srcIndices == NULL )
@@ -253,18 +257,35 @@ static void b2ParticleScatterTask( void* context, int startBlock, int endBlock, 
 }
 
 // Turn the per block histograms into write offsets: bucket major, block minor. This is what makes the
-// parallel scatter stable and identical to a serial counting sort.
+// parallel scatter stable and identical to a serial counting sort. Memory is visited block by block.
 static void b2ComputeRadixOffsets( int* histograms, int blockCount, int bucketCount )
 {
+	int bucketStarts[B2_RADIX_MAX_BUCKETS] = { 0 };
+	for ( int block = 0; block < blockCount; ++block )
+	{
+		const int* h = histograms + block * bucketCount;
+		for ( int bucket = 0; bucket < bucketCount; ++bucket )
+		{
+			bucketStarts[bucket] += h[bucket];
+		}
+	}
+
 	int sum = 0;
 	for ( int bucket = 0; bucket < bucketCount; ++bucket )
 	{
-		for ( int block = 0; block < blockCount; ++block )
+		int n = bucketStarts[bucket];
+		bucketStarts[bucket] = sum;
+		sum += n;
+	}
+
+	for ( int block = 0; block < blockCount; ++block )
+	{
+		int* h = histograms + block * bucketCount;
+		for ( int bucket = 0; bucket < bucketCount; ++bucket )
 		{
-			int* h = histograms + block * bucketCount + bucket;
-			int n = *h;
-			*h = sum;
-			sum += n;
+			int n = h[bucket];
+			h[bucket] = bucketStarts[bucket];
+			bucketStarts[bucket] += n;
 		}
 	}
 }
@@ -551,11 +572,13 @@ void b2SortParticles( b2World* world, b2ParticleSystem* system )
 	}
 
 	b2Stack* stack = &world->stack;
-	int blockCount = ( count + B2_PARTICLE_SORT_BLOCK_SIZE - 1 ) / B2_PARTICLE_SORT_BLOCK_SIZE;
+	int blockSize = b2MaxInt( B2_PARTICLE_SORT_BLOCK_SIZE, ( count + B2_PARTICLE_SORT_MAX_BLOCKS - 1 ) / B2_PARTICLE_SORT_MAX_BLOCKS );
+	int blockCount = ( count + blockSize - 1 ) / blockSize;
 
 	b2ParticleSortContext sort = { 0 };
 	sort.system = system;
 	sort.count = count;
+	sort.blockSize = blockSize;
 	sort.blockCount = blockCount;
 	sort.blockBounds = b2StackAlloc( stack, blockCount * (int)sizeof( b2AABB ), "particle block bounds" );
 	sort.blockAnd = b2StackAlloc( stack, blockCount * (int)sizeof( uint32_t ), "particle block and" );
@@ -592,7 +615,7 @@ void b2SortParticles( b2World* world, b2ParticleSystem* system )
 	uint32_t keyOr = 0;
 	for ( int block = 0; block < blockCount; ++block )
 	{
-		int start = block * B2_PARTICLE_SORT_BLOCK_SIZE;
+		int start = block * blockSize;
 		sorted = sorted && sort.blockSorted[block] && ( block == 0 || keys[start - 1] <= keys[start] );
 		keyAnd &= sort.blockAnd[block];
 		keyOr |= sort.blockOr[block];
