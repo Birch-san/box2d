@@ -338,6 +338,58 @@ static int ParticleRigidTest( void )
 	return 0;
 }
 
+// A rigid circle falls on a ramp. A far away wall particle makes the particle bounds tall or wide,
+// which flips the major axis of the grid and so the particle order. The rotation the circle picks up on
+// the impacts must not depend on it (rigid damping visits body contacts in a grid independent order).
+static float RunRigidRamp( b2Vec2 wallPosition, int* majorAxis, b2Vec2* center )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	b2Polygon ground = b2MakeOffsetBox( 5.0f, 0.25f, (b2Vec2){ 0.0f, -0.25f }, b2Rot_identity );
+	b2CreatePolygonShape( groundId, &shapeDef, &ground );
+	b2Polygon ramp = b2MakeOffsetBox( 2.0f, 0.1f, (b2Vec2){ 0.0f, 0.8f }, b2MakeRot( -0.3f ) );
+	b2CreatePolygonShape( groundId, &shapeDef, &ramp );
+
+	b2ParticleSystemId systemId = MakeSystem( worldId, 0.05f );
+	b2Vec2 origin = b2Vec2_zero;
+	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
+	groupDef.shape = b2MakeProxy( &origin, 1, 0.3f );
+	groupDef.position = (b2Vec2){ -0.5f, 2.0f };
+	groupDef.groupFlags = b2_rigidParticleGroup;
+	b2ParticleGroupId groupId = b2CreateParticleGroup( systemId, &groupDef );
+
+	b2ParticleDef particleDef = b2DefaultParticleDef();
+	particleDef.flags = b2_wallParticle;
+	particleDef.position = wallPosition;
+	b2ParticleSystem_CreateParticle( systemId, &particleDef );
+
+	Step( worldId, 120 );
+
+	*majorAxis = b2GetParticleSystemFromId( systemId )->majorAxis;
+	*center = b2ParticleGroup_GetCenter( groupId );
+	float angle = b2Rot_GetAngle( b2ParticleGroup_GetTransform( groupId ).q );
+	b2DestroyWorld( worldId );
+	return angle;
+}
+
+static int ParticleRigidOrderTest( void )
+{
+	int axisWide, axisTall;
+	b2Vec2 centerWide, centerTall;
+	float angleWide = RunRigidRamp( (b2Vec2){ 40.0f, 1.0f }, &axisWide, &centerWide );
+	float angleTall = RunRigidRamp( (b2Vec2){ -0.5f, 40.0f }, &axisTall, &centerTall );
+	printf( "  angle wide %g tall %g (LiquidFun 0.333), center wide %g %g tall %g %g\n", angleWide, angleTall, centerWide.x,
+			centerWide.y, centerTall.x, centerTall.y );
+	ENSURE( axisWide == 0 && axisTall == 1 );
+	ENSURE( fabsf( angleWide - angleTall ) < 0.02f );
+	ENSURE( b2Distance( centerWide, centerTall ) < 0.02f );
+	ENSURE( 0.2f < angleWide && angleWide < 0.45f );
+	return 0;
+}
+
 // Viscosity reduces the relative velocity in a sheared block faster than water
 static float RunShear( uint32_t flags )
 {
@@ -1472,9 +1524,9 @@ static uint32_t RunAllFeatures( int workerCount, int iterationCount, FeatureStep
 // LiquidFun), so this scene also depends on the C library.
 #if B2_PARTICLE_STRIP_TARGET == 256
 #if defined( BOX2D_DOUBLE_PRECISION )
-static const uint32_t AllFeaturesExpectedHashes[2] = { 0xBE45F377, 0x17DB8854 };
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0xC11E49BF, 0x503173A0 };
 #else
-static const uint32_t AllFeaturesExpectedHashes[2] = { 0xEF9AE17D, 0xDFB3AFAD };
+static const uint32_t AllFeaturesExpectedHashes[2] = { 0x0B71C46E, 0x2890DC8E };
 #endif
 #define ALL_FEATURES_EXPECTED_HASHES
 #endif
@@ -1533,6 +1585,7 @@ int ParticleFeatureTest( void )
 	RUN_SUBTEST( ParticleElasticTest );
 	RUN_SUBTEST( ParticleSpringTest );
 	RUN_SUBTEST( ParticleRigidTest );
+	RUN_SUBTEST( ParticleRigidOrderTest );
 	RUN_SUBTEST( ParticleViscousTest );
 	RUN_SUBTEST( ParticlePowderRepulsiveTest );
 	RUN_SUBTEST( ParticleTensileTest );

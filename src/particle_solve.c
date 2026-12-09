@@ -14,6 +14,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Particle solver stages. Each stage copies the maths of the LiquidFun pass named in its comment.
@@ -1436,8 +1437,52 @@ static void b2ApplyDamping( b2ParticleSystem* system, b2ParticleGroup* groups, b
 	}
 }
 
+// A body contact of a rigid group particle with its key for the rigid damping order
+typedef struct b2RigidDampingItem
+{
+	int shapeIndex;
+	float row;
+	float x;
+	float y;
+	int contactIndex;
+} b2RigidDampingItem;
+
+static int b2CompareRigidDampingItems( const void* a, const void* b )
+{
+	const b2RigidDampingItem* itemA = a;
+	const b2RigidDampingItem* itemB = b;
+	if ( itemA->shapeIndex != itemB->shapeIndex )
+	{
+		return itemA->shapeIndex < itemB->shapeIndex ? -1 : 1;
+	}
+
+	if ( itemA->row != itemB->row )
+	{
+		return itemA->row < itemB->row ? -1 : 1;
+	}
+
+	if ( itemA->x != itemB->x )
+	{
+		return itemA->x < itemB->x ? -1 : 1;
+	}
+
+	if ( itemA->y != itemB->y )
+	{
+		return itemA->y < itemB->y ? -1 : 1;
+	}
+
+	return itemA->contactIndex < itemB->contactIndex ? -1 : ( itemA->contactIndex > itemB->contactIndex ? 1 : 0 );
+}
+
 // As LiquidFun SolveRigidDamping. Serial: it writes group velocities and applies body impulses
 // immediately, as LiquidFun.
+//
+// The body contact sweep is sequential, so the rotation a rigid group picks up on impact depends on the
+// contact order. Body contacts are in particle order, which follows the grid with the longer axis of
+// the particle bounds as the major axis, so the result would change when the fluid's bounding box
+// changes aspect. The rigid group contacts are therefore visited in an order that does not depend on
+// the grid: by shape, then by row of one diameter in y, then by x, which is LiquidFun's order (per
+// fixture, then the y major particle tag with x at a fine resolution).
 void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
 								  int stripEnd, int workerIndex )
 {
@@ -1457,15 +1502,40 @@ void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContex
 	const int* bodyContactRefs = system->bodyContactRefs.data;
 	const b2ParticleBodyRef* bodyRefs = system->bodyRefs.data;
 	int bodyContactCount = system->bodyContacts.count;
+
+	// Serial stages run on the orchestrator only, so the arena is not shared
+	b2RigidDampingItem* items =
+		b2StackAlloc( &world->stack, b2MaxInt( 1, bodyContactCount ) * (int)sizeof( b2RigidDampingItem ), "rigid damping" );
+	int itemCount = 0;
+	float inverseDiameter = system->inverseDiameter;
 	for ( int k = 0; k < bodyContactCount; k++ )
 	{
-		const b2ParticleBodyContact* contact = bodyContacts + k;
-		int a = contact->particleIndex;
-		int aGroup = groupIndices[a];
-		if ( b2IsRigidGroupIndex( groups, aGroup ) == false )
+		int a = bodyContacts[k].particleIndex;
+		if ( b2IsRigidGroupIndex( groups, groupIndices[a] ) == false )
 		{
 			continue;
 		}
+
+		b2Vec2 p = positions[a];
+		items[itemCount] = (b2RigidDampingItem){
+			.shapeIndex = bodyContacts[k].shapeId.index1,
+			.row = floorf( p.y * inverseDiameter ),
+			.x = p.x,
+			.y = p.y,
+			.contactIndex = k,
+		};
+		itemCount += 1;
+	}
+
+	// A total order, so the result does not depend on the sort algorithm
+	qsort( items, itemCount, sizeof( b2RigidDampingItem ), b2CompareRigidDampingItems );
+
+	for ( int i = 0; i < itemCount; i++ )
+	{
+		int k = items[i].contactIndex;
+		const b2ParticleBodyContact* contact = bodyContacts + k;
+		int a = contact->particleIndex;
+		int aGroup = groupIndices[a];
 
 		const b2ParticleBodyRef* ref = bodyRefs + bodyContactRefs[k];
 		b2Vec2 n = contact->normal;
@@ -1495,6 +1565,8 @@ void b2ParticleRigidDampingStage( b2ParticleSystem* system, b2ParticleStepContex
 			}
 		}
 	}
+
+	b2StackFree( &world->stack, items );
 
 	const b2ParticleContact* contacts = system->contacts.data;
 	int contactCount = system->contacts.count;

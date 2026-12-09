@@ -477,9 +477,12 @@ damping, so a free-flying rigid group uses its statistics from before collision 
 it anyway). Rigid damping and barrier are serial and apply body impulses immediately (Gauss-Seidel as
 LiquidFun) since no task runs concurrently. `b2Rot( angle )` uses `cosf/sinf` as LiquidFun. Rigid
 damping is a single sequential-impulse sweep, so the rotation a rigid group picks up on impact depends on
-the contact order; our order (particle index, i.e. grid order with the longer axis major) differs from
-LiquidFun's (fixture, then y-major tag order), and rotation after impacts can differ noticeably while
-translation agrees (see numbers).
+the contact order. In M2 the body contacts were swept in particle index order, i.e. grid order with the
+longer axis of the particle bounds as major axis, which differed from LiquidFun's (fixture, then y-major
+tag order) and, worse, changed when the fluid's bounding box changed aspect. Since the M2/M3 merge the
+rigid group body contacts are visited by shape index, then row of one diameter in y, then x (LiquidFun's
+tag has x at 1/256 of a cell), then y and contact index (a total order, sorted with `qsort` from the
+arena in the serial stage). See the M2/M3 merge notes for numbers.
 
 **Barrier.** The candidates of a barrier pair are the particles in the cells of the two pair particles
 plus one cell around, as LiquidFun's `GetInsideBoundsEnumerator`, found by binary search in the sorted
@@ -556,7 +559,7 @@ group depth max 0.4495 / 0.4500, intruder ejection speed after one step 2.63 / 2
 cavity motion is chaotic); rigid circle rolling on the floor: angle after 2 s -1.1019 / -1.1022; rigid
 box floating in water: center (0.121, 0.481) / (0.113, 0.494), angle -0.007 / -0.062. A rigid circle
 falling on a ramp reaches the same place but its rotation after the impacts differs (contact order,
-see Rigid groups).
+see Rigid groups; improved after the M2/M3 merge).
 
 ### M3 (performance)
 
@@ -722,11 +725,33 @@ pull order with 4 workers and the single threaded forward pull order with 8 work
 |---|---|---|
 | dam (`ParticleDeterminismTest`), 1 | `0x3A9F871F` | `0x39C2DDE9` |
 | dam, 2 | `0x3850B0E3` | `0xAB500A56` |
-| all features (`ParticleAllFeaturesDeterminismTest`), 1 | `0xEF9AE17D` | `0xBE45F377` |
-| all features, 2 | `0xDFB3AFAD` | `0x17DB8854` |
+| all features (`ParticleAllFeaturesDeterminismTest`), 1 | `0x0B71C46E` | `0xC11E49BF` |
+| all features, 2 | `0x2890DC8E` | `0x503173A0` |
 
 They are the same in Debug, RelWithDebInfo and Release, with SIMD on and off. Re-baselining found
 that rigid groups rotated with `cosf` / `sinf`: optimized builds on macOS merge the two into
 `__sincosf_stret`, which rounds differently, so Debug and Release disagreed on the all features hash.
 `b2MakeParticleRot` now computes the rotation with double precision range reduction and Taylor
 polynomials (correctly rounded operations only), which is also independent of the C library.
+
+**Rigid damping order.** M2 found that the rotation of a rigid group after impacts depended strongly
+on the body contact order of `SolveRigidDamping`, and that ours changed with the major axis of the grid.
+The rigid group body contacts are now swept in LiquidFun's order (shape, y row, x; see Rigid groups),
+independent of the grid. A rigid circle (radius 0.3, particle radius 0.05) falling on a ramp, final
+angle after 2 s, LiquidFun / before / after:
+
+| scene | LiquidFun | grid order, x major / y major | sorted, x major / y major |
+|---|---|---|---|
+| ramp | 0.333 | -0.629 / 0.330 | 0.328 / 0.328 |
+| ramp, then water poured on it | 0.251 | -1.404 / 0.010 | -0.099 / 0.162 |
+| ramp in a container with water (M2 test) | -0.213 | -1.050 / -0.339 | -0.159 / -0.220 |
+| circle rolling on the floor | -1.102 | -1.102 / -1.102 | -1.102 / -1.102 |
+| rigid box floating in water (no body contact) | -0.007 | -0.018 / -0.036 | unchanged |
+
+Without fluid the result no longer depends on the major axis (`ParticleRigidOrderTest` flips it with
+a far away wall particle; the angles agree to 1e-6 and match LiquidFun within 0.005). With fluid the
+remaining spread comes from the fluid itself: every colored stage is Gauss-Seidel in strip order, so the
+fluid, and through it the rigid group, still depends on the grid order. Sorting the particle-particle
+contacts of the rigid damping stage in the same way as well (tried) did not bring the water scenes
+closer to LiquidFun (-0.089 / -0.098 in the container scene, the floating box got worse) and was not
+kept. The positions after 2 s agree with LiquidFun within about 0.1 in all scenes.
