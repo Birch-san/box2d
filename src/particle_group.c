@@ -612,6 +612,67 @@ b2Transform b2ParticleGroup_GetTransform( b2ParticleGroupId groupId )
 	return group->transform;
 }
 
+// The best fit rotation of the rest shapes of the group's elastic triads, as the per triad rotation of
+// b2ParticleElasticStage summed over the triads before normalizing.
+bool b2ParticleGroup_ComputeRotation( b2ParticleGroupId groupId, b2Rot* rotation )
+{
+	B2_ASSERT( b2ParticleGroup_IsValid( groupId ) );
+	b2ParticleGroup* group = b2GetParticleGroupFromId( groupId );
+	if ( group->groupFlags & b2_rigidParticleGroup )
+	{
+		*rotation = group->transform.q;
+		return true;
+	}
+
+	b2World* world = b2GetWorld( groupId.world0 );
+	b2ParticleSystem* system = b2GetGroupSystem( world, group );
+	const b2Vec2* positions = system->buffers.positions;
+	const int* groupIndices = system->buffers.groupIndices;
+	const b2ParticleTriad* triads = system->triads.data;
+	int triadCount = system->triads.count;
+	int id = group->id;
+
+	float sine = 0.0f;
+	float cosine = 0.0f;
+	int fitCount = 0;
+	for ( int k = 0; k < triadCount; ++k )
+	{
+		const b2ParticleTriad* triad = triads + k;
+		int a = triad->indexA;
+		int b = triad->indexB;
+		int c = triad->indexC;
+		if ( ( triad->flags & b2_elasticParticle ) == 0 || groupIndices[a] != id || groupIndices[b] != id ||
+			 groupIndices[c] != id )
+		{
+			continue;
+		}
+
+		b2Vec2 pa = positions[a];
+		b2Vec2 pb = positions[b];
+		b2Vec2 pc = positions[c];
+		b2Vec2 midPoint = b2MulSV( 1.0f / 3.0f, b2Add( b2Add( pa, pb ), pc ) );
+		pa = b2Sub( pa, midPoint );
+		pb = b2Sub( pb, midPoint );
+		pc = b2Sub( pc, midPoint );
+		sine += b2Cross( triad->pa, pa ) + b2Cross( triad->pb, pb ) + b2Cross( triad->pc, pc );
+		cosine += b2Dot( triad->pa, pa ) + b2Dot( triad->pb, pb ) + b2Dot( triad->pc, pc );
+		fitCount += 1;
+	}
+
+	float lengthSquared = sine * sine + cosine * cosine;
+	if ( fitCount == 0 || lengthSquared == 0.0f )
+	{
+		return false;
+	}
+
+	float invLength = 1.0f / sqrtf( lengthSquared );
+	b2Rot fit = { cosine * invLength, sine * invLength };
+
+	// The rest shapes are world aligned at creation, so they already contain the creation rotation
+	*rotation = b2MulRot( fit, group->transform.q );
+	return true;
+}
+
 // As LiquidFun b2ParticleGroup::ApplyForce
 void b2ParticleGroup_ApplyForce( b2ParticleGroupId groupId, b2Vec2 force )
 {

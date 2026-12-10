@@ -2468,6 +2468,117 @@ static int ShapeMaterialRecycleTest( void )
 	return 0;
 }
 
+
+// b2Shape_ApplyBuoyancyWithGravity: lift in a world without gravity, and the same force as
+// b2Shape_ApplyBuoyancy when the explicit gravity is the world gravity.
+static int ShapeBuoyancyWithGravityTest( void )
+{
+	b2Vec2 gravity = { 0.0f, -10.0f };
+	b2Vec2 up = { 0.0f, 1.0f };
+	b2Pos waterPosition = { 0.0f, 0.0f };
+	b2Vec2 velocities[3];
+
+	for ( int k = 0; k < 3; ++k )
+	{
+		b2WorldDef worldDef = b2DefaultWorldDef();
+		worldDef.gravity = k == 2 ? gravity : b2Vec2_zero;
+		b2WorldId worldId = b2CreateWorld( &worldDef );
+
+		b2BodyDef bodyDef = b2DefaultBodyDef();
+		bodyDef.type = b2_dynamicBody;
+		bodyDef.gravityScale = 0.0f;
+		bodyDef.position = (b2Pos){ 0.0f, -0.2f };
+		bodyDef.rotation = b2MakeRot( 0.3f );
+		b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+		b2ShapeDef shapeDef = b2DefaultShapeDef();
+		b2Polygon box = b2MakeBox( 0.5f, 0.5f );
+		b2ShapeId shapeId = b2CreatePolygonShape( bodyId, &shapeDef, &box );
+
+		b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		for ( int i = 0; i < 10; ++i )
+		{
+			if ( k == 0 )
+			{
+				b2Shape_ApplyBuoyancy( shapeId, up, waterPosition, 2.0f, b2Vec2_zero, 0.5f, 0.5f, true );
+			}
+			else if ( k == 1 )
+			{
+				b2Shape_ApplyBuoyancyWithGravity( shapeId, up, waterPosition, 2.0f, b2Vec2_zero, 0.5f, 0.5f, gravity, true );
+			}
+			else
+			{
+				b2Shape_ApplyBuoyancy( shapeId, up, waterPosition, 2.0f, b2Vec2_zero, 0.5f, 0.5f, true );
+			}
+			b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		}
+
+		velocities[k] = b2Body_GetLinearVelocity( bodyId );
+		b2DestroyWorld( worldId );
+	}
+
+	// No world gravity: no buoyant force, only drag of a resting body
+	ENSURE( velocities[0].x == 0.0f && velocities[0].y == 0.0f );
+
+	// Explicit gravity: lift, the same as with world gravity (gravity scale 0 keeps the weight out)
+	ENSURE( velocities[1].y > 0.5f );
+	ENSURE( velocities[1].x == velocities[2].x && velocities[1].y == velocities[2].y );
+	return 0;
+}
+
+// b2World_EnableProfiling: no timings when disabled, the same simulation either way.
+static int ProfilingToggleTest( void )
+{
+	uint64_t hashes[2];
+	for ( int k = 0; k < 2; ++k )
+	{
+		b2WorldDef worldDef = b2DefaultWorldDef();
+		b2WorldId worldId = b2CreateWorld( &worldDef );
+		ENSURE( b2World_IsProfilingEnabled( worldId ) );
+		b2World_EnableProfiling( worldId, k == 0 );
+		ENSURE( b2World_IsProfilingEnabled( worldId ) == ( k == 0 ) );
+
+		b2BodyDef bodyDef = b2DefaultBodyDef();
+		b2BodyId groundId = b2CreateBody( worldId, &bodyDef );
+		b2ShapeDef shapeDef = b2DefaultShapeDef();
+		b2Polygon ground = b2MakeBox( 10.0f, 0.5f );
+		b2CreatePolygonShape( groundId, &shapeDef, &ground );
+
+		bodyDef.type = b2_dynamicBody;
+		b2Polygon box = b2MakeBox( 0.25f, 0.25f );
+		for ( int i = 0; i < 20; ++i )
+		{
+			bodyDef.position = (b2Pos){ 0.1f * ( i % 3 ), 1.0f + 0.6f * i };
+			b2BodyId bodyId = b2CreateBody( worldId, &bodyDef );
+			b2CreatePolygonShape( bodyId, &shapeDef, &box );
+		}
+
+		for ( int i = 0; i < 60; ++i )
+		{
+			b2World_Step( worldId, 1.0f / 60.0f, 4 );
+		}
+
+		b2Profile profile = b2World_GetProfile( worldId );
+		if ( k == 0 )
+		{
+			ENSURE( profile.step > 0.0f );
+		}
+		else
+		{
+			const float* fields = (const float*)&profile;
+			for ( int i = 0; i < (int)( sizeof( b2Profile ) / sizeof( float ) ); ++i )
+			{
+				ENSURE( fields[i] == 0.0f );
+			}
+		}
+
+		hashes[k] = b2World_GetStateHash( worldId );
+		b2DestroyWorld( worldId );
+	}
+
+	ENSURE( hashes[0] == hashes[1] );
+	return 0;
+}
+
 int WorldTest( void )
 {
 	RUN_SUBTEST( HelloWorld );
@@ -2495,6 +2606,8 @@ int WorldTest( void )
 	RUN_SUBTEST( ShapeApplyWindWakeTest );
 	RUN_SUBTEST( ShapeWindStabilityTest );
 	RUN_SUBTEST( ShapeApplyBuoyancyTest );
+	RUN_SUBTEST( ShapeBuoyancyWithGravityTest );
+	RUN_SUBTEST( ProfilingToggleTest );
 	RUN_SUBTEST( ShapeBuoyancyDragStabilityTest );
 	RUN_SUBTEST( ShapeBuoyancyContinuityTest );
 	RUN_SUBTEST( ShapeSetGeometryCentroidTest );

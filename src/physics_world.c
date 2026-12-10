@@ -290,6 +290,7 @@ b2WorldId b2CreateWorld( const b2WorldDef* def )
 	world->locked = false;
 	world->enableWarmStarting = true;
 	world->enableContinuous = def->enableContinuous;
+	world->enableProfiling = true;
 	world->simdWidth = b2GetSIMDWidth();
 	world->userData = def->userData;
 
@@ -1021,7 +1022,7 @@ static void b2JoinTreeTask( b2StepContext* context )
 static void b2EnterSensors( b2World* world, b2StepContext* context )
 {
 	context->phase = b2_stepSensors;
-	context->sensorTicks = b2GetTicks();
+	context->sensorTicks = b2GetProfileTicks( world );
 	b2BeginSensors( world );
 }
 
@@ -1030,7 +1031,7 @@ static void b2EndStep( b2World* world )
 	b2StepContext* context = world->stepContext;
 	B2_ASSERT( context->treeStaged == false );
 
-	world->profile.step = b2GetMilliseconds( context->stepTicks );
+	world->profile.step = b2GetProfileMilliseconds( world, context->stepTicks );
 
 	B2_ASSERT( b2GetStackAllocation( &world->stack ) == 0 );
 
@@ -1081,7 +1082,7 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 		{
 			case b2_stepBegin:
 				context->phase = b2_stepParticles;
-				context->particleTicks = b2GetTicks();
+				context->particleTicks = b2GetProfileTicks( world );
 				b2BeginParticles( world );
 				break;
 
@@ -1091,9 +1092,9 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 					break;
 				}
 
-				world->profile.particles = b2GetMilliseconds( context->particleTicks );
+				world->profile.particles = b2GetProfileMilliseconds( world, context->particleTicks );
 				context->phase = b2_stepCrossPairs;
-				context->pairTicks = b2GetTicks();
+				context->pairTicks = b2GetProfileTicks( world );
 				context->pairsUpdated = b2BeginPairs( world );
 				break;
 
@@ -1110,12 +1111,12 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 				{
 					b2EndPairs( world );
 				}
-				world->profile.pairs = b2GetMilliseconds( context->pairTicks );
+				world->profile.pairs = b2GetProfileMilliseconds( world, context->pairTicks );
 
 				b2PrepareStepContext( world, context );
 
 				context->phase = b2_stepCollide;
-				context->collideTicks = b2GetTicks();
+				context->collideTicks = b2GetProfileTicks( world );
 				context->solveSkipped =
 					( context->dt > 0.0f ) == false || world->solverSets.data[b2_awakeSet].bodySims.count == 0;
 
@@ -1129,13 +1130,13 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 
 			case b2_stepCollide:
 				b2EndCollide( context );
-				world->profile.collide = b2GetMilliseconds( context->collideTicks );
+				world->profile.collide = b2GetProfileMilliseconds( world, context->collideTicks );
 
 				// Integrate velocities, solve velocity constraints, and integrate positions.
 				if ( context->dt > 0.0f )
 				{
 					context->phase = b2_stepSolve;
-					context->solveTicks = b2GetTicks();
+					context->solveTicks = b2GetProfileTicks( world );
 					if ( b2BeginSolve( world, context ) )
 					{
 						B2_ASSERT( context->solveSkipped == false );
@@ -1153,7 +1154,7 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 						break;
 					}
 
-					world->profile.solve = b2GetMilliseconds( context->solveTicks );
+					world->profile.solve = b2GetProfileMilliseconds( world, context->solveTicks );
 				}
 
 				B2_ASSERT( context->solveSkipped );
@@ -1174,13 +1175,13 @@ static b2TaskBatch b2AdvanceStep( b2World* world )
 
 			case b2_stepBullets:
 				b2EndBullets( world, context );
-				world->profile.solve = b2GetMilliseconds( context->solveTicks );
+				world->profile.solve = b2GetProfileMilliseconds( world, context->solveTicks );
 				b2EnterSensors( world, context );
 				break;
 
 			case b2_stepSensors:
 				b2EndSensors( world );
-				world->profile.sensors = b2GetMilliseconds( context->sensorTicks );
+				world->profile.sensors = b2GetProfileMilliseconds( world, context->sensorTicks );
 				b2EndStep( world );
 				return (b2TaskBatch){ 0 };
 
@@ -1227,7 +1228,7 @@ static b2TaskBatch b2StartStep( b2World* world, b2WorldId worldId, float timeSte
 	context->dt = timeStep;
 	context->subStepCount = subStepCount;
 	context->phase = b2_stepBegin;
-	context->stepTicks = b2GetTicks();
+	context->stepTicks = b2GetProfileTicks( world );
 
 	{
 		b2Capacity* c = &world->maxCapacity;
@@ -2438,6 +2439,18 @@ b2Profile b2World_GetProfile( b2WorldId worldId )
 {
 	b2World* world = b2GetWorldFromId( worldId );
 	return world->profile;
+}
+
+void b2World_EnableProfiling( b2WorldId worldId, bool flag )
+{
+	b2World* world = b2GetWorldFromId( worldId );
+	world->enableProfiling = flag;
+}
+
+bool b2World_IsProfilingEnabled( b2WorldId worldId )
+{
+	b2World* world = b2GetWorldFromId( worldId );
+	return world->enableProfiling;
 }
 
 b2Counters b2World_GetCounters( b2WorldId worldId )

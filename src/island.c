@@ -660,15 +660,15 @@ void b2SplitIslandTask( void* context )
 {
 	b2TracyCZoneNC( split, "Split Island", b2_colorOlive, true );
 
-	uint64_t ticks = b2GetTicks();
 	b2World* world = context;
+	uint64_t ticks = b2GetProfileTicks( world );
 
 	B2_ASSERT( world->splitIslandId != B2_NULL_INDEX );
 
 	b2SplitIsland( world, world->splitIslandId );
 
 	world->splitIslandId = B2_NULL_INDEX;
-	world->profile.splitIslands += b2GetMilliseconds( ticks );
+	world->profile.splitIslands += b2GetProfileMilliseconds( world, ticks );
 	b2TracyCZoneEnd( split );
 }
 

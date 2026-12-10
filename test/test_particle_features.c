@@ -1579,6 +1579,74 @@ static int ParticleAllFeaturesDeterminismTest( void )
 	return 0;
 }
 
+
+// b2ParticleGroup_ComputeRotation: the best fit rotation of elastic groups follows their spin, rigid groups
+// return their transform rotation and groups without triads have no rotation.
+static int ParticleGroupRotationTest( void )
+{
+	b2WorldDef worldDef = b2DefaultWorldDef();
+	worldDef.gravity = b2Vec2_zero;
+	b2WorldId worldId = b2CreateWorld( &worldDef );
+	b2ParticleSystemId systemId = MakeSystem( worldId, 0.05f );
+
+	float angle0 = 0.4f;
+	float angularVelocity = 1.5f;
+	b2Polygon box = b2MakeBox( 0.6f, 0.3f );
+	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
+	groupDef.shape = b2MakeProxy( box.vertices, box.count, 0.0f );
+	groupDef.position = (b2Vec2){ -2.0f, 0.0f };
+	groupDef.rotation = b2MakeRot( angle0 );
+	groupDef.angularVelocity = angularVelocity;
+	groupDef.flags = b2_elasticParticle;
+	b2ParticleGroupId elasticId = b2CreateParticleGroup( systemId, &groupDef );
+
+	groupDef.position = (b2Vec2){ 2.0f, 0.0f };
+	groupDef.flags = b2_waterParticle;
+	groupDef.groupFlags = b2_rigidParticleGroup;
+	b2ParticleGroupId rigidId = b2CreateParticleGroup( systemId, &groupDef );
+
+	b2ParticleGroupId waterId = MakeBlock( systemId, (b2Vec2){ 0.0f, 3.0f }, 0.3f, 0.3f, b2_waterParticle, 0 );
+
+	// At creation the rest shapes fit exactly: the creation rotation
+	b2Rot q = b2Rot_identity;
+	ENSURE( b2ParticleGroup_ComputeRotation( elasticId, &q ) );
+	ENSURE_SMALL( q.c - groupDef.rotation.c, 1.0e-6f );
+	ENSURE_SMALL( q.s - groupDef.rotation.s, 1.0e-6f );
+
+	b2Rot none = { 2.0f, 3.0f };
+	ENSURE( b2ParticleGroup_ComputeRotation( waterId, &none ) == false );
+	ENSURE( none.c == 2.0f && none.s == 3.0f );
+
+	// The elastic body spins down a little (its deformation dissipates), so compare with its integrated
+	// angular velocity
+	int stepCount = 30;
+	float integrated = b2Rot_GetAngle( q );
+	for ( int i = 0; i < stepCount; ++i )
+	{
+		float w0 = b2ParticleGroup_GetAngularVelocity( elasticId );
+		Step( worldId, 1 );
+		float w1 = b2ParticleGroup_GetAngularVelocity( elasticId );
+		integrated += 0.5f * ( w0 + w1 ) / 60.0f;
+	}
+
+	ENSURE( b2ParticleGroup_ComputeRotation( elasticId, &q ) );
+	float measured = b2Rot_GetAngle( q );
+	float expected = b2Rot_GetAngle( b2MakeRot( angle0 ) ) + angularVelocity * stepCount / 60.0f;
+	printf( "  elastic angle %g, integrated %g, rigid %g, free spin %g\n", measured, integrated,
+			b2Rot_GetAngle( b2ParticleGroup_GetTransform( rigidId ).q ), expected );
+	ENSURE_SMALL( measured - integrated, 0.02f );
+	ENSURE( measured > angle0 + 0.5f );
+
+	b2Rot rigidRotation;
+	ENSURE( b2ParticleGroup_ComputeRotation( rigidId, &rigidRotation ) );
+	b2Rot transformRotation = b2ParticleGroup_GetTransform( rigidId ).q;
+	ENSURE( rigidRotation.c == transformRotation.c && rigidRotation.s == transformRotation.s );
+	ENSURE_SMALL( b2Rot_GetAngle( rigidRotation ) - expected, 0.05f );
+
+	b2DestroyWorld( worldId );
+	return 0;
+}
+
 int ParticleFeatureTest( void )
 {
 	RUN_SUBTEST( ParticleAccessTest );
@@ -1586,6 +1654,7 @@ int ParticleFeatureTest( void )
 	RUN_SUBTEST( ParticleSpringTest );
 	RUN_SUBTEST( ParticleRigidTest );
 	RUN_SUBTEST( ParticleRigidOrderTest );
+	RUN_SUBTEST( ParticleGroupRotationTest );
 	RUN_SUBTEST( ParticleViscousTest );
 	RUN_SUBTEST( ParticlePowderRepulsiveTest );
 	RUN_SUBTEST( ParticleTensileTest );

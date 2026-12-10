@@ -589,6 +589,16 @@ B2_API float b2ParticleGroup_GetAngularVelocity( b2ParticleGroupId groupId );
 /// the group was created with (identity for groups made by a split).
 B2_API b2Transform b2ParticleGroup_GetTransform( b2ParticleGroupId groupId );
 
+/// Compute the current orientation of a particle group, also for deformable groups, whose
+/// b2ParticleGroup_GetTransform is not maintained. Rigid groups return the rotation of their transform.
+/// Otherwise the group needs elastic triads (b2_elasticParticle): the rotation is the best fit of the
+/// triads' rest shapes onto the current particle positions (the polar decomposition of their summed
+/// moment, as the elastic solver does per triad), composed with the group's creation rotation
+/// (b2ParticleGroupDef::rotation). Triads created by b2JoinParticleGroups use the shapes at join time and
+/// groups made by b2SplitParticleGroup start from the identity rotation. Costs one pass over the system's
+/// triads. Deterministic. Returns false (and leaves rotation unchanged) when the group has no triad.
+B2_API bool b2ParticleGroup_ComputeRotation( b2ParticleGroupId groupId, b2Rot* rotation );
+
 /// Distribute a force over the particles of the group.
 B2_API void b2ParticleGroup_ApplyForce( b2ParticleGroupId groupId, b2Vec2 force );
 

@@ -1119,7 +1119,7 @@ static void b2SolverTask( void* taskContext )
 		b2_stageStoreImpulses
 		*/
 
-		uint64_t ticks = b2GetTicks();
+		uint64_t ticks = b2GetProfileTicks( context->world );
 
 		int bodySyncIndex = 1;
 		int stageIndex = 0;
@@ -1144,7 +1144,7 @@ static void b2SolverTask( void* taskContext )
 		b2PrepareJoints_Overflow( context );
 		b2PrepareContacts_Overflow( context );
 
-		profile->prepareConstraints += b2GetMillisecondsAndReset( &ticks );
+		profile->prepareConstraints += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 		int graphSyncIndex = 1;
 		int subStepCount = context->subStepCount;
@@ -1161,7 +1161,7 @@ static void b2SolverTask( void* taskContext )
 			iterationStageIndex += 1;
 			bodySyncIndex += 1;
 
-			profile->integrateVelocities += b2GetMillisecondsAndReset( &ticks );
+			profile->integrateVelocities += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 			// Warm start constraints
 			b2WarmStartJoints_Overflow( context );
@@ -1176,7 +1176,7 @@ static void b2SolverTask( void* taskContext )
 			}
 			graphSyncIndex += 1;
 
-			profile->warmStart += b2GetMillisecondsAndReset( &ticks );
+			profile->warmStart += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 			// Solve constraints
 			bool useBias = true;
@@ -1196,7 +1196,7 @@ static void b2SolverTask( void* taskContext )
 				graphSyncIndex += 1;
 			}
 
-			profile->solveImpulses += b2GetMillisecondsAndReset( &ticks );
+			profile->solveImpulses += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 			// Integrate positions
 			B2_ASSERT( stages[iterationStageIndex].type == b2_stageIntegratePositions );
@@ -1205,7 +1205,7 @@ static void b2SolverTask( void* taskContext )
 			iterationStageIndex += 1;
 			bodySyncIndex += 1;
 
-			profile->integratePositions += b2GetMillisecondsAndReset( &ticks );
+			profile->integratePositions += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 			// Relax constraints
 			useBias = false;
@@ -1223,7 +1223,7 @@ static void b2SolverTask( void* taskContext )
 				graphSyncIndex += 1;
 			}
 
-			profile->relaxImpulses += b2GetMillisecondsAndReset( &ticks );
+			profile->relaxImpulses += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 		}
 
 		// Advance the stage according to the sub-stepping tasks just completed
@@ -1248,7 +1248,7 @@ static void b2SolverTask( void* taskContext )
 				graphSyncIndex += 1;
 			}
 
-			profile->restitution += b2GetMillisecondsAndReset( &ticks );
+			profile->restitution += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 		}
 
 		stageIndex += activeColorCount;
@@ -1260,7 +1260,7 @@ static void b2SolverTask( void* taskContext )
 		B2_ASSERT( stages[stageIndex].type == b2_stageStoreImpulses );
 		b2ExecuteMainStage( stages + stageIndex, context, syncBits );
 
-		profile->storeImpulses += b2GetMillisecondsAndReset( &ticks );
+		profile->storeImpulses += b2GetProfileMillisecondsAndReset( context->world, &ticks );
 
 		// Signal workers to finish
 		b2AtomicStoreU32( &context->atomicSyncBits, UINT_MAX );
@@ -1363,7 +1363,7 @@ bool b2BeginSolve( b2World* world, b2StepContext* stepContext )
 	// Solve constraints using graph coloring
 	{
 		b2TracyCZoneNC( solver_setup, "Solver Setup", b2_colorDarkOrange, true );
-		uint64_t setupTicks = b2GetTicks();
+		uint64_t setupTicks = b2GetProfileTicks( world );
 
 		// Prepare buffers for bullets
 		b2AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
@@ -1644,10 +1644,10 @@ bool b2BeginSolve( b2World* world, b2StepContext* stepContext )
 			b2AddTask( stepContext, b2_taskSolver, &b2SolverTask, workerContext );
 		}
 
-		world->profile.solverSetup = b2GetMillisecondsAndReset( &setupTicks );
+		world->profile.solverSetup = b2GetProfileMillisecondsAndReset( world, &setupTicks );
 		b2TracyCZoneEnd( solver_setup );
 
-		stepContext->constraintTicks = b2GetTicks();
+		stepContext->constraintTicks = b2GetProfileTicks( world );
 	}
 
 	return true;
@@ -1656,9 +1656,9 @@ bool b2BeginSolve( b2World* world, b2StepContext* stepContext )
 void b2BeginFinalize( b2World* world, b2StepContext* stepContext )
 {
 	world->splitIslandId = B2_NULL_INDEX;
-	world->profile.constraints = b2GetMilliseconds( stepContext->constraintTicks );
+	world->profile.constraints = b2GetProfileMilliseconds( world, stepContext->constraintTicks );
 
-	stepContext->transformTicks = b2GetTicks();
+	stepContext->transformTicks = b2GetProfileTicks( world );
 
 	b2SolverSet* awakeSet = b2Array_Get( world->solverSets, b2_awakeSet );
 	int awakeBodyCount = stepContext->awakeBodyCount;
@@ -1699,12 +1699,12 @@ void b2BeginBullets( b2World* world, b2StepContext* stepContext )
 	stepContext->overflowContacts = NULL;
 	stepContext->wideContactConstraints = NULL;
 
-	world->profile.transforms = b2GetMilliseconds( stepContext->transformTicks );
+	world->profile.transforms = b2GetProfileMilliseconds( world, stepContext->transformTicks );
 
 	// Report joint events
 	{
 		b2TracyCZoneNC( joint_events, "Joint Events", b2_colorPeru, true );
-		uint64_t jointEventTicks = b2GetTicks();
+		uint64_t jointEventTicks = b2GetProfileTicks( world );
 
 		// Gather bits for all joints that have force/torque events
 		b2BitSet* jointStateBitSet = &world->taskContexts.data[0].jointStateBitSet;
@@ -1752,14 +1752,14 @@ void b2BeginBullets( b2World* world, b2StepContext* stepContext )
 			}
 		}
 
-		world->profile.jointEvents = b2GetMilliseconds( jointEventTicks );
+		world->profile.jointEvents = b2GetProfileMilliseconds( world, jointEventTicks );
 		b2TracyCZoneEnd( joint_events );
 	}
 
 	// Report hit events
 	{
 		b2TracyCZoneNC( hit_events, "Hit Events", b2_colorRosyBrown, true );
-		uint64_t hitTicks = b2GetTicks();
+		uint64_t hitTicks = b2GetProfileTicks( world );
 
 		B2_ASSERT( world->contactHitEvents.count == 0 );
 
@@ -1871,13 +1871,13 @@ void b2BeginBullets( b2World* world, b2StepContext* stepContext )
 			}
 		}
 
-		world->profile.hitEvents = b2GetMilliseconds( hitTicks );
+		world->profile.hitEvents = b2GetProfileMilliseconds( world, hitTicks );
 		b2TracyCZoneEnd( hit_events );
 	}
 
 	{
 		b2TracyCZoneNC( refit_bvh, "Refit BVH", b2_colorFireBrick, true );
-		uint64_t refitTicks = b2GetTicks();
+		uint64_t refitTicks = b2GetProfileTicks( world );
 
 		b2BroadPhase* bp = &world->broadPhase;
 		b2DynamicTree_Refit( bp->trees + b2_kinematicBody );
@@ -1885,7 +1885,7 @@ void b2BeginBullets( b2World* world, b2StepContext* stepContext )
 
 		b2ValidateBroadphase( &world->broadPhase );
 
-		world->profile.refit = b2GetMilliseconds( refitTicks );
+		world->profile.refit = b2GetProfileMilliseconds( world, refitTicks );
 		b2TracyCZoneEnd( refit_bvh );
 	}
 
@@ -1894,7 +1894,7 @@ void b2BeginBullets( b2World* world, b2StepContext* stepContext )
 	int bulletBodyCount = b2AtomicLoadInt( &stepContext->bulletBodyCount );
 	if ( bulletBodyCount > 0 )
 	{
-		stepContext->bulletTicks = b2GetTicks();
+		stepContext->bulletTicks = b2GetProfileTicks( world );
 
 		// Fast bullet bodies
 		// Note: a bullet body may be moving slow
@@ -1962,7 +1962,7 @@ void b2EndBullets( b2World* world, b2StepContext* stepContext )
 			}
 		}
 
-		world->profile.bullets = b2GetMilliseconds( stepContext->bulletTicks );
+		world->profile.bullets = b2GetProfileMilliseconds( world, stepContext->bulletTicks );
 		b2TracyCZoneEnd( bullets );
 	}
 
@@ -1974,7 +1974,7 @@ void b2EndBullets( b2World* world, b2StepContext* stepContext )
 	// Report sensor hits. This may include bullets sensor hits.
 	{
 		b2TracyCZoneNC( sensor_hits, "Sensor Hits", b2_colorPowderBlue, true );
-		uint64_t sensorHitTicks = b2GetTicks();
+		uint64_t sensorHitTicks = b2GetProfileTicks( world );
 
 		int workerCount = world->workerCount;
 		B2_ASSERT( workerCount == world->taskContexts.count );
@@ -2000,7 +2000,7 @@ void b2EndBullets( b2World* world, b2StepContext* stepContext )
 			}
 		}
 
-		world->profile.sensorHits = b2GetMilliseconds( sensorHitTicks );
+		world->profile.sensorHits = b2GetProfileMilliseconds( world, sensorHitTicks );
 		b2TracyCZoneEnd( sensor_hits );
 	}
 
@@ -2010,7 +2010,7 @@ void b2EndBullets( b2World* world, b2StepContext* stepContext )
 	if ( world->enableSleep == true )
 	{
 		b2TracyCZoneNC( sleep_islands, "Island Sleep", b2_colorLightSlateGray, true );
-		uint64_t sleepTicks = b2GetTicks();
+		uint64_t sleepTicks = b2GetProfileTicks( world );
 
 		// Collect split island candidate for the next time step. No need to split if sleeping is disabled.
 		B2_ASSERT( world->splitIslandId == B2_NULL_INDEX );
@@ -2059,7 +2059,7 @@ void b2EndBullets( b2World* world, b2StepContext* stepContext )
 
 		b2ValidateSolverSets( world );
 
-		world->profile.sleepIslands = b2GetMilliseconds( sleepTicks );
+		world->profile.sleepIslands = b2GetProfileMilliseconds( world, sleepTicks );
 		b2TracyCZoneEnd( sleep_islands );
 	}
 }

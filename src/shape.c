@@ -2498,27 +2498,10 @@ static b2MassData b2ComputeSubmergedRoundedPolygon( const b2Polygon* polygon, b2
 	return b2ComputeSubmergedPolygon( points, pointCount, plane );
 }
 
-void b2Shape_ApplyBuoyancy( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
-							b2Vec2 waterVelocity, float linearDrag, float angularDrag, bool wake )
+// Shared by b2Shape_ApplyBuoyancy (world gravity) and b2Shape_ApplyBuoyancyWithGravity
+static void b2ApplyBuoyancy( b2World* world, b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
+							 b2Vec2 waterVelocity, float linearDrag, float angularDrag, b2Vec2 gravity, bool wake )
 {
-	B2_CHECK_INPUT( b2IsValidVec2( waterNormal ) && b2IsNormalized( waterNormal ) );
-	B2_CHECK_INPUT( b2IsValidPos( waterPosition ) );
-	B2_CHECK_INPUT( b2IsValidFloat( density ) && density >= 0.0f );
-	B2_CHECK_INPUT( b2IsValidVec2( waterVelocity ) );
-	B2_CHECK_INPUT( b2IsValidFloat( linearDrag ) && linearDrag >= 0.0f );
-	B2_CHECK_INPUT( b2IsValidFloat( angularDrag ) && angularDrag >= 0.0f );
-
-	b2World* world = b2GetWorld( shapeId.world0 );
-
-	// Don't apply a force if there is a zero time step. This may delay the force for one time step.
-	if ( world == NULL || world->inv_dt == 0.0f )
-	{
-		return;
-	}
-
-	B2_REC( world, ShapeApplyBuoyancy, shapeId, waterNormal, waterPosition, density, waterVelocity, linearDrag,
-			angularDrag, wake );
-
 	b2Shape* shape = b2GetShape( world, shapeId );
 
 	b2ShapeType shapeType = shape->type;
@@ -2583,7 +2566,7 @@ void b2Shape_ApplyBuoyancy( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPo
 	// Weight of the displaced fluid acting at the center of buoyancy, the centroid of the submerged area
 	// https://en.wikipedia.org/wiki/Archimedes%27_principle
 	// https://en.wikipedia.org/wiki/Buoyancy
-	b2Vec2 buoyancyForce = b2MulSV( -displacedMass, world->gravity );
+	b2Vec2 buoyancyForce = b2MulSV( -displacedMass, gravity );
 
 	// Linear drag scaled by displaced mass.
 	// https://en.wikipedia.org/wiki/Drag_(physics)#Low_Reynolds_numbers:_Stokes'_drag
@@ -2617,4 +2600,56 @@ void b2Shape_ApplyBuoyancy( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPo
 
 	sim->force = b2Add( sim->force, force );
 	sim->torque += torque;
+}
+
+void b2Shape_ApplyBuoyancy( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
+							b2Vec2 waterVelocity, float linearDrag, float angularDrag, bool wake )
+{
+	B2_CHECK_INPUT( b2IsValidVec2( waterNormal ) && b2IsNormalized( waterNormal ) );
+	B2_CHECK_INPUT( b2IsValidPos( waterPosition ) );
+	B2_CHECK_INPUT( b2IsValidFloat( density ) && density >= 0.0f );
+	B2_CHECK_INPUT( b2IsValidVec2( waterVelocity ) );
+	B2_CHECK_INPUT( b2IsValidFloat( linearDrag ) && linearDrag >= 0.0f );
+	B2_CHECK_INPUT( b2IsValidFloat( angularDrag ) && angularDrag >= 0.0f );
+
+	b2World* world = b2GetWorld( shapeId.world0 );
+
+	// Don't apply a force if there is a zero time step. This may delay the force for one time step.
+	if ( world == NULL || world->inv_dt == 0.0f )
+	{
+		return;
+	}
+
+	B2_REC( world, ShapeApplyBuoyancy, shapeId, waterNormal, waterPosition, density, waterVelocity, linearDrag,
+			angularDrag, wake );
+
+	b2ApplyBuoyancy( world, shapeId, waterNormal, waterPosition, density, waterVelocity, linearDrag, angularDrag,
+					 world->gravity, wake );
+}
+
+void b2Shape_ApplyBuoyancyWithGravity( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
+									   b2Vec2 waterVelocity, float linearDrag, float angularDrag, b2Vec2 gravity,
+									   bool wake )
+{
+	B2_CHECK_INPUT( b2IsValidVec2( waterNormal ) && b2IsNormalized( waterNormal ) );
+	B2_CHECK_INPUT( b2IsValidPos( waterPosition ) );
+	B2_CHECK_INPUT( b2IsValidFloat( density ) && density >= 0.0f );
+	B2_CHECK_INPUT( b2IsValidVec2( waterVelocity ) );
+	B2_CHECK_INPUT( b2IsValidFloat( linearDrag ) && linearDrag >= 0.0f );
+	B2_CHECK_INPUT( b2IsValidFloat( angularDrag ) && angularDrag >= 0.0f );
+	B2_CHECK_INPUT( b2IsValidVec2( gravity ) );
+
+	b2World* world = b2GetWorld( shapeId.world0 );
+
+	// Don't apply a force if there is a zero time step. This may delay the force for one time step.
+	if ( world == NULL || world->inv_dt == 0.0f )
+	{
+		return;
+	}
+
+	B2_REC( world, ShapeApplyBuoyancyWithGravity, shapeId, waterNormal, waterPosition, density, waterVelocity, linearDrag,
+			angularDrag, gravity, wake );
+
+	b2ApplyBuoyancy( world, shapeId, waterNormal, waterPosition, density, waterVelocity, linearDrag, angularDrag, gravity,
+					 wake );
 }
