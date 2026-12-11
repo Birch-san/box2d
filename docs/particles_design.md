@@ -218,6 +218,7 @@ Per-iteration stage order (LF `b2ParticleSystem::Solve` order, `dt = stepDt / it
 | compute weights | colored (+ body contacts per-strip) | |
 | depth (`needsUpdateDepth` groups) | serial | as LF `ComputeDepth` |
 | reactive pairs/triads | serial | as LF |
+| gum bonds | serial | not LF: bond touching gum particles, see Gum and adhesion |
 | force | per-strip | `v += dt * invMass * f` |
 | pending forces | serial | forces added during the previous iteration (barrier), as LF `SolveForce` |
 | viscous (+ body contacts per-strip), repulsive, powder, tensile (clear per-strip + 2 colored passes), solid, colour mixing | colored | as LF |
@@ -226,6 +227,8 @@ Per-iteration stage order (LF `b2ParticleSystem::Solve` order, `dt = stepDt / it
 | pressure | per-strip (accumulate limits) + colored (apply) + body contacts per-strip | as LF |
 | damping, extra damping | colored + body contacts per-strip | Gauss-Seidel inside strip order |
 | elastic, spring | serial | pairs/triads have no spatial locality |
+| gum | serial | not LF: gum bond springs, plasticity, breaking |
+| adhesion | per-strip + serial apply | not LF: adhesive particles stick to shapes |
 | limit velocity | per-strip | |
 | rigid statistics, rigid damping, barrier | serial | |
 | collision | per-strip | §7 |
@@ -819,3 +822,113 @@ best of 3 ms for the whole run, the two targets built from the same sources and 
 **Final benchmark (tip, strip target 256, after the collision prediction fix).** Same method, best of
 3, two rounds, the better per cell (machine shared, load average 6 to 8): particle_dam 2843 / 1486 /
 793 / 526 ms and particle_dam_large 5079 / 2634 / 1438 / 972 ms for 1 / 2 / 4 / 8 workers.
+
+## Gum and adhesion (not LiquidFun)
+
+Two particle flags that LiquidFun does not have, for chewing gum, toffee and mud. Both are gated like the
+other features: the stages only run when a particle has the flag (or, for the bond solve, when bonds
+exist), so systems without them run the same stages as before and the determinism hashes above are
+unchanged. Code in `src/particle_gum.c`, tests in `test/test_particle_gum.c`, scene "Gum" in
+`shared/particle_scenes.c`, benchmark `particle_gum`.
+
+**API.** `b2_gumParticle = 1 << 18` and `b2_adhesiveParticle = 1 << 19` (bits 9 and 14 to 17 stay reserved
+for LiquidFun's listener and filter flags). New `b2ParticleSystemDef` fields with `_Set/Get` functions:
+`gumStrength` (0.25), `gumBreakStretch` (2.5), `gumPlasticity` (2 per second), `gumMaxBonds` (8, clamped to
+1..16), `gumBondDistance` (1.1 diameters, clamped to 0..1.5), `adhesionStrength` (200 m/s²).
+`b2ParticleSystem_GetGumBonds` / `_GetGumBondCount` return the bonds as `b2ParticlePair`s whose `distance` is
+the current rest length (for drawing strings).
+
+**Bonds.** Gum bonds are pairs in their own array, `system->gumBonds`, rather than in `system->pairs`. They use
+the pair machinery (`b2ParticlePair`, normalized `indexA < indexB`, remapped through the inverse permutation
+after every sort and through the compaction map after zombie removal, order preserving) but a separate array
+keeps spring and barrier pairs exactly LiquidFun (a spring + gum group has the same spring pairs as a spring
+group, tested), lets the gum stages skip non-gum pairs without a flag test, and gives the bindings a buffer
+of bonds only.
+
+- *Group creation and join* bond the gum particles of the group (or across the two joined groups, with the
+  LiquidFun connection filters) closer than `gumBondDistance`. The default 1.1 diameters includes the
+  diagonals of the fill lattice (stride 0.75 diameters, diagonal 1.06): with axis neighbours only, a square
+  lattice is a mechanism with no Poisson effect and a pulled strand stretched without thinning. The set
+  contact search got a range parameter for this (`b2FindParticleContactsInSetRange`; the diameter for
+  contacts, unchanged results). With 8 neighbours the default `gumMaxBonds` is 8.
+- *In the step* a serial stage after the contact merge ("gum bonds") bonds touching gum particles. Contacts
+  are in strip order, which is deterministic, and are visited in order. A contact bonds if both particles
+  are gum, closer than `gumBondDistance` (in the step contacts are closer than one diameter anyway), not
+  bonded yet, and both have fewer than `gumMaxBonds` bonds. The bond lists are rebuilt per call from the
+  bond array with a counting pass into an arena table of `count * stride` (`stride = max( gumMaxBonds,
+  largest existing count )`), O(particles + bonds + contacts); the existence test scans the at most 16
+  partners of one particle. The rest length is the current distance clamped to [0.5, 1.5] diameters.
+- *Solve* ("gum", serial, after "spring"): each bond as LiquidFun `SolveSpring` with the rest length as
+  the spring length and `gumStrength * pair strength` as stiffness (velocity level, predicted positions).
+  Then plasticity: the strain beyond a 10% yield strain (`B2_PARTICLE_GUM_YIELD`) creeps toward the current
+  length at `gumPlasticity` per second (`r0 += min( 1, plasticity dt ) * excess`), within [0.5, 1.5]
+  diameters. Without the yield every resting blob slowly flowed flat like honey; with it a blob keeps its
+  shape under its own weight and only large deformations (pulling, impacts) are permanent. A bond breaks
+  (is dropped) when its predicted length exceeds `gumBreakStretch` times its rest length, or when one of its
+  particles lost the gum flag (so clearing the flag releases a particle). Removal is an order preserving
+  in-place compaction of the same serial loop.
+- Bonds stretch over several grid rows, so unlike contacts they have no strip locality and the stages are
+  serial, as spring and elastic. Arena memory is only used by the orchestrator.
+
+Gum particles are otherwise ordinary (pressure, damping, collision); add `b2_viscousParticle` for a slower,
+syrupy look.
+
+**Behaviour** (radius 0.05, 60 Hz, 1 iteration; `ParticleGumStrandTest` and friends). A gum bar between two
+blocks pulled apart at 1 m/s: the mean rest length grows from 0.089 to 0.123 (plastic), the middle of the
+bar thins from 0.150 to 0.072 wide, and the strand breaks after 3.1 s into two pieces that stay partly
+stretched. Two gum discs thrown at each other fuse: 8 bonds form between them, they bounce once and move
+as one. A gum ball dropped on the floor splats and settles (max speed 0.02 m/s after 6 s). In the Gum scene
+a kinematic foot stamping into a gum puddle pulls a tent of gum up that strings out and snaps.
+
+Things that did not work: rest lengths capped at one diameter with a high break stretch made the strand
+behave like a stiff net that snapped at the handles; a 0.7 diameter minimum rest stopped the lateral
+contraction (no thinning); creep without a yield strain made all gum flow flat.
+
+**Adhesion** ("body adhesion", per strip, after "gum", then "body adhesion apply", serial). For each body
+contact of an adhesive, non-wall particle, the relative velocity to the body at the particle is split into
+normal (toward the shape) and tangential parts. Within a velocity budget per iteration the contact
+- removes separating normal velocity, and pulls a particle that is farther than one radius from the surface
+  toward it (approach speed half the gap per sub-step); it never pushes the particle away,
+- removes the sliding velocity, within the same budget (friction like).
+
+The budget is `adhesionStrength * dt`, full while the particle touches (weight >= 0.5) and fading to zero at
+one diameter, *plus the push the contact got in the body pressure stage of the same iteration* (LiquidFun's
+`velocityPerPressure * w * ( accumulation + pressurePerWeight * w )`, recomputed; the accumulations are
+unchanged since). That push grows as 1 / dt (LiquidFun's pressure stiffness scales with the critical
+velocity), so without the second term a blob that hung from a ceiling with 1 and 2 iterations fell with 3
+and more. With it, the pull that peels a blob off is the same for 1, 3 and 8 iterations
+(`ParticleAdhesionCeilingTest`: 35 particles, 7 touching, hold at 3 g extra pull, peel at 7 g). The impulse
+uses the effective mass of the contact and its reaction goes to the body through the deferred body impulse
+array (`ParticleAdhesionReactionTest`: an adhesive slab moving away from a free box drags it along,
+momentum conserved to 1e-4). Static bodies only hold. Mud is `b2_adhesiveParticle` (+ viscous) without gum:
+each touching particle sticks, the rest drips off.
+
+Adhesion runs after the gum solve on purpose: run before it, the bonds of a hanging blob pulled the top row
+off the ceiling every iteration (Gauss-Seidel order, the last stage wins).
+
+**Determinism.** All gum stages are serial or per strip with deferred body impulses, so worker count and
+task order do not matter. `ParticleGumDeterminismTest` (about 7000 particles: gum, gum + spring, viscous gum,
+mud, water, a kinematic foot, a ceiling blob, dynamic boxes; 150 steps) expects `0x0272E47E` / `0xF0C6416A`
+(single, 1 / 2 iterations) and `0x5D1DFB37` / `0x9007969A` (double) for 1, 2, 4, 8 workers, reverse and
+forward pull orders, Debug, RelWithDebInfo and Release, SIMD on and off. The dam (`0x765A9E97` /
+`0xCCFDF3BD`, double `0x5576A5C0` / `0xD6070A32`) and all features (`0xE1A1AA16` / `0x1E88F7C2`, double
+`0xEE616BB5` / `0x3736C10E`) hashes are unchanged.
+
+**Cost.** `benchmark -b=<name> -t=8 -r=3`, Release, Apple Silicon, best of 3 interleaved rounds, ms for
+the whole run (300 steps; the machine was shared, load average 7 to 12, so single numbers are noisy):
+
+| benchmark | 1 worker | 4 | 8 |
+|---|---|---|---|
+| particle_dam before gum (447917d) | 2928 | 922 | 631 |
+| particle_dam with gum (unused) | 2914 | 866 | 641 |
+| particle_gum (the same 53k particle dam, all gum + adhesive) | 4584 | 2477 | 2327 |
+
+Unused, gum and adhesion cost nothing measurable (the stages are skipped, the remaps test one more
+count). The all gum dam costs 1.6 times the water dam on one worker, but the bond stages are serial, so it
+hardly scales: with `B2_PARTICLE_PROFILE`, 300 steps on 8 workers spend 1412 ms in "gum" (the bond solve,
+about 200k bonds, 4.7 ms per step) and 444 ms in "gum bonds" (formation), of 3014 ms of particle stages.
+Typical gum (a few blobs of hundreds to thousands of particles) costs well under a millisecond per step.
+Ways to make big gum cheaper if needed: keep the bond array sorted by indexA (the bonds keep their
+creation order, so the solve gathers randomly; a radix sort per iteration would change results but stay
+deterministic), and solve bonds by strip colours spaced by the longest possible bond (3.75 diameters, so
+6 colours) instead of serially.

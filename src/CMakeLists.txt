@@ -45,6 +45,7 @@ set(BOX2D_SOURCE_FILES
 	mover.c
 	particle_contact.c
 	particle_group.c
+	particle_gum.c
 	particle_pairs.c
 	particle_query.c
 	particle_solve.c

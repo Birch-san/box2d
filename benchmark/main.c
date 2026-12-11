@@ -173,6 +173,7 @@ int main( int argc, char** argv )
 		{ "buoyancy", GetBuoyancyCapacity, CreateBuoyancy, StepBuoyancy, 600 },
 		{ "particle_dam", GetParticleDamCapacity, CreateParticleDam, NULL, 300 },
 		{ "particle_dam_large", GetParticleDamCapacity, CreateParticleDamLarge, NULL, 200 },
+		{ "particle_gum", GetParticleDamCapacity, CreateParticleGumDam, NULL, 300 },
 	};
 
 	int benchmarkCount = ARRAY_COUNT( benchmarks );

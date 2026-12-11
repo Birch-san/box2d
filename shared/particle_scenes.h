@@ -26,6 +26,7 @@ typedef enum ParticleSceneType
 	e_particlePointillism,
 	e_particleStaticPressure,
 	e_particleReactive,
+	e_particleGum,
 	e_particleSceneCount
 } ParticleSceneType;
 

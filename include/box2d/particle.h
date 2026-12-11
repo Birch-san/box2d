@@ -49,7 +49,8 @@ static const b2ParticleSystemId b2_nullParticleSystemId = B2_NULL_ID;
 static const b2ParticleGroupId b2_nullParticleGroupId = B2_NULL_ID;
 
 /// The particle type. Can be combined with the | operator. Values match LiquidFun. LiquidFun's
-/// listener and filter flags (bits 9 and 14 to 17) are not supported and the bits are reserved.
+/// listener and filter flags (bits 9 and 14 to 17) are not supported and the bits are reserved. Gum and
+/// adhesive particles are not LiquidFun features.
 typedef enum b2ParticleFlag
 {
 	/// Water particle.
@@ -90,6 +91,15 @@ typedef enum b2ParticleFlag
 
 	/// With high repulsive force.
 	b2_repulsiveParticle = 1 << 13,
+
+	/// Gum: bonds to touching gum particles. Bonds are springs that creep toward their current length
+	/// (plastic), break when overstretched and re-form where gum touches gum, so gum stretches into
+	/// strings that thin and snap, stays deformed and fuses with other gum. See b2ParticleSystemDef::gumStrength.
+	b2_gumParticle = 1 << 18,
+
+	/// Sticks to the shapes it touches with a bounded force, see b2ParticleSystemDef::adhesionStrength.
+	/// Usable alone (mud) or with b2_gumParticle.
+	b2_adhesiveParticle = 1 << 19,
 } b2ParticleFlag;
 
 /// The particle group type. Can be combined with the | operator. Values match LiquidFun.
@@ -184,6 +194,35 @@ typedef struct b2ParticleSystemDef
 
 	/// Enable strict particle/body contact checks.
 	bool strictContactCheck;
+
+	/// Stiffness of gum bonds, as springStrength: the fraction of the length error of a bond that is
+	/// corrected per particle iteration. 0 to about 0.5.
+	float gumStrength;
+
+	/// A gum bond breaks when its length exceeds its rest length times this.
+	float gumBreakStretch;
+
+	/// Rate at which the rest length of a gum bond creeps toward its current length, per second. 0 is
+	/// elastic, larger values are more plastic (gum stays stretched). The rest length stays between half
+	/// a particle diameter and 1.5 diameters.
+	float gumPlasticity;
+
+	/// Maximum number of gum bonds per particle, 1 to 16. A particle only gains bonds while it has fewer.
+	int gumMaxBonds;
+
+	/// Bond distance in particle diameters, 0 to 1.5. Group creation and join bond gum particles closer
+	/// than this (the default covers the diagonals of the fill lattice). During the step gum particles
+	/// bond when they touch (closer than one diameter) and are closer than this. The new bond's rest
+	/// length is the current distance.
+	float gumBondDistance;
+
+	/// Maximum acceleration with which an adhesive particle sticks to a shape it touches, in m/s^2 per
+	/// particle (100, about ten times gravity, holds a particle and about nine more hanging from it). Each
+	/// contact removes separating and sliding velocity relative to the shape and pulls the particle onto
+	/// the surface, up to this bound (fading out over the second particle radius of distance) plus the
+	/// contact's own pressure push, so the hold does not depend on the iteration count. A stronger pull
+	/// peels the particle off. The reaction goes to the body.
+	float adhesionStrength;
 
 	/// Number of particle iterations per world step. LiquidFun's particleIterations.
 	int iterationCount;
@@ -320,9 +359,9 @@ typedef struct b2ParticleBodyContact
 	float mass;
 } b2ParticleBodyContact;
 
-/// A connection between two particles, made for spring and barrier particles. As LiquidFun. Indices
-/// are remapped when particles are re-sorted, so they are valid until the next step or particle
-/// creation or destruction.
+/// A connection between two particles, made for spring and barrier particles as LiquidFun, and for gum
+/// particles (gum bonds, see b2ParticleSystem_GetGumBonds). Indices are remapped when particles are
+/// re-sorted, so they are valid until the next step or particle creation or destruction.
 typedef struct b2ParticlePair
 {
 	/// Particle indices, indexA < indexB.
@@ -334,7 +373,7 @@ typedef struct b2ParticlePair
 	/// The strength of cohesion among the particles.
 	float strength;
 
-	/// The initial distance of the particles.
+	/// The initial distance of the particles. The rest length of a gum bond.
 	float distance;
 } b2ParticlePair;
 
@@ -777,6 +816,49 @@ B2_API const b2ParticleTriad* b2ParticleSystem_GetTriads( b2ParticleSystemId sys
 
 /// Get the number of triads.
 B2_API int b2ParticleSystem_GetTriadCount( b2ParticleSystemId systemId );
+
+/// Get the gum bonds. A bond is a pair whose distance is its current rest length. Indices are remapped
+/// like the pairs and the order is deterministic. Useful to draw gum strings.
+B2_API const b2ParticlePair* b2ParticleSystem_GetGumBonds( b2ParticleSystemId systemId );
+
+/// Get the number of gum bonds.
+B2_API int b2ParticleSystem_GetGumBondCount( b2ParticleSystemId systemId );
+
+/// Set the gum bond stiffness, see b2ParticleSystemDef::gumStrength.
+B2_API void b2ParticleSystem_SetGumStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the gum bond stiffness.
+B2_API float b2ParticleSystem_GetGumStrength( b2ParticleSystemId systemId );
+
+/// Set the stretch at which gum bonds break, see b2ParticleSystemDef::gumBreakStretch.
+B2_API void b2ParticleSystem_SetGumBreakStretch( b2ParticleSystemId systemId, float stretch );
+
+/// Get the stretch at which gum bonds break.
+B2_API float b2ParticleSystem_GetGumBreakStretch( b2ParticleSystemId systemId );
+
+/// Set the gum plasticity, see b2ParticleSystemDef::gumPlasticity.
+B2_API void b2ParticleSystem_SetGumPlasticity( b2ParticleSystemId systemId, float plasticity );
+
+/// Get the gum plasticity.
+B2_API float b2ParticleSystem_GetGumPlasticity( b2ParticleSystemId systemId );
+
+/// Set the maximum number of gum bonds per particle, see b2ParticleSystemDef::gumMaxBonds.
+B2_API void b2ParticleSystem_SetGumMaxBonds( b2ParticleSystemId systemId, int count );
+
+/// Get the maximum number of gum bonds per particle.
+B2_API int b2ParticleSystem_GetGumMaxBonds( b2ParticleSystemId systemId );
+
+/// Set the gum bond distance in particle diameters, see b2ParticleSystemDef::gumBondDistance.
+B2_API void b2ParticleSystem_SetGumBondDistance( b2ParticleSystemId systemId, float distance );
+
+/// Get the gum bond distance in particle diameters.
+B2_API float b2ParticleSystem_GetGumBondDistance( b2ParticleSystemId systemId );
+
+/// Set the adhesion strength, see b2ParticleSystemDef::adhesionStrength.
+B2_API void b2ParticleSystem_SetAdhesionStrength( b2ParticleSystemId systemId, float strength );
+
+/// Get the adhesion strength.
+B2_API float b2ParticleSystem_GetAdhesionStrength( b2ParticleSystemId systemId );
 
 /// Get the number of particle groups.
 B2_API int b2ParticleSystem_GetParticleGroupCount( b2ParticleSystemId systemId );

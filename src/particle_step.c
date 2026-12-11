@@ -43,6 +43,7 @@ enum b2ParticleStageCondition
 	b2_particleStageNeedsContacts = 1 << 1,
 	b2_particleStageNeedsBodyContacts = 1 << 2,
 	b2_particleStageNeedsStrictContactCheck = 1 << 3,
+	b2_particleStageNeedsGumBonds = 1 << 4,
 
 	// Static pressure iteration k runs if k < staticPressureIterations. Bits 8 to 15.
 	b2_particleStageStaticPressureIteration0 = 1 << 8,
@@ -115,6 +116,7 @@ static const b2ParticleStage b2_particleStages[] = {
 	{ "weights",			 b2_particleStageColored,  b2ParticleWeightsStage,				  0, 0, b2_particleStageNeedsContacts },
 	{ "depth",				 b2_particleStageSerial,   b2ParticleDepthStage,				  0, b2_particleGroupNeedsUpdateDepth, 0 },
 	{ "reactive",			 b2_particleStageSerial,   b2ParticleReactiveStage,				  b2_reactiveParticle, 0, 0 },
+	{ "gum bonds",			 b2_particleStageSerial,   b2ParticleGumBondStage,				  b2_gumParticle, 0, b2_particleStageNeedsContacts },
 	{ "force",				 b2_particleStagePerStrip, b2ParticleForceStage,				  0, 0, b2_particleStageNeedsForce },
 	{ "pending forces",		 b2_particleStageSerial,   b2ParticlePendingForceStage,			  0, 0, 0 },
 	{ "body viscous",		 b2_particleStagePerStrip, b2ParticleViscousBodyStage,			  b2_viscousParticle, 0, b2_particleStageNeedsBodyContacts },
@@ -148,6 +150,9 @@ static const b2ParticleStage b2_particleStages[] = {
 	{ "extra damping apply", b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  B2_PARTICLE_EXTRA_DAMPING_FLAGS, 0, b2_particleStageNeedsBodyContacts },
 	{ "elastic",			 b2_particleStageSerial,   b2ParticleElasticStage,				  b2_elasticParticle, 0, 0 },
 	{ "spring",				 b2_particleStageSerial,   b2ParticleSpringStage,				  b2_springParticle, 0, 0 },
+	{ "gum",				 b2_particleStageSerial,   b2ParticleGumStage,					  0, 0, b2_particleStageNeedsGumBonds },
+	{ "body adhesion",		 b2_particleStagePerStrip, b2ParticleAdhesionBodyStage,			  b2_adhesiveParticle, 0, b2_particleStageNeedsBodyContacts },
+	{ "body adhesion apply", b2_particleStageSerial,   b2ParticleApplyBodyImpulsesStage,	  b2_adhesiveParticle, 0, b2_particleStageNeedsBodyContacts },
 	{ "limit velocity",		 b2_particleStagePerStrip, b2ParticleLimitVelocityStage,		  0, 0, 0 },
 	{ "rigid statistics",	 b2_particleStageSerial,   b2ParticleRigidStatisticsStage,		  0, b2_rigidParticleGroup, 0 },
 	{ "rigid damping",		 b2_particleStageSerial,   b2ParticleRigidDampingStage,			  0, b2_rigidParticleGroup, 0 },
@@ -194,6 +199,11 @@ static bool b2IsParticleStageActive( const b2ParticleStage* stage, const b2Parti
 	}
 
 	if ( ( conditions & b2_particleStageNeedsStrictContactCheck ) && system->def.strictContactCheck == false )
+	{
+		return false;
+	}
+
+	if ( ( conditions & b2_particleStageNeedsGumBonds ) && system->gumBonds.count == 0 )
 	{
 		return false;
 	}

@@ -2085,7 +2085,7 @@ b2Capacity GetParticleDamCapacity( void )
 
 // A dam break in a closed box, with a few floating bodies. The scale multiplies the box and the water
 // block, so the particle count grows with its square.
-static void CreateParticleDamScaled( b2WorldId worldId, float scale )
+static void CreateParticleDamScaled( b2WorldId worldId, float scale, uint32_t particleFlags )
 {
 	b2World_EnableSleeping( worldId, false );
 
@@ -2122,6 +2122,7 @@ static void CreateParticleDamScaled( b2WorldId worldId, float scale )
 	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
 	groupDef.shape = b2MakeProxy( block.vertices, block.count, 0.0f );
 	groupDef.position = (b2Vec2){ -halfWidth + blockHalfWidth + 0.05f, blockHalfHeight + 0.05f };
+	groupDef.flags = particleFlags;
 	b2CreateParticleGroup( systemId, &groupDef );
 
 	b2BodyDef bodyDef = b2DefaultBodyDef();
@@ -2154,11 +2155,17 @@ static void CreateParticleDamScaled( b2WorldId worldId, float scale )
 // A dam break of more than 50k particles
 void CreateParticleDam( b2WorldId worldId )
 {
-	CreateParticleDamScaled( worldId, 1.0f );
+	CreateParticleDamScaled( worldId, 1.0f, b2_waterParticle );
 }
 
 // A dam break of more than 200k particles
 void CreateParticleDamLarge( b2WorldId worldId )
 {
-	CreateParticleDamScaled( worldId, 2.0f );
+	CreateParticleDamScaled( worldId, 2.0f, b2_waterParticle );
+}
+
+// The particle dam made of sticky gum: gum bonds (pre-bonded, breaking and re-forming) and adhesion
+void CreateParticleGumDam( b2WorldId worldId )
+{
+	CreateParticleDamScaled( worldId, 1.0f, b2_gumParticle | b2_adhesiveParticle );
 }

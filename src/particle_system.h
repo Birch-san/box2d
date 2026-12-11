@@ -40,6 +40,16 @@ typedef struct b2World b2World;
 #define B2_MAX_TRIAD_DISTANCE_SQUARED 4.0f
 #define B2_BARRIER_COLLISION_TIME 2.5f
 
+// Gum bonds: the most bonds per particle, and the range of rest lengths in particle diameters
+#define B2_PARTICLE_GUM_MAX_BONDS 16
+#define B2_PARTICLE_GUM_MIN_REST 0.5f
+#define B2_PARTICLE_GUM_MAX_REST 1.5f
+#define B2_PARTICLE_GUM_MAX_BOND_DISTANCE 1.5f
+
+// Strain of a gum bond below which it is elastic. Plastic creep only acts on the strain beyond it, so a
+// resting blob keeps its shape.
+#define B2_PARTICLE_GUM_YIELD 0.1f
+
 // Static pressure iterations that run as parallel stages. Further iterations run serially.
 #define B2_PARTICLE_PARALLEL_STATIC_PRESSURE_ITERATIONS 8
 
@@ -234,6 +244,10 @@ typedef struct b2ParticleSystem
 	// Pairs and triads, remapped when particles are re-sorted or removed
 	b2Array( b2ParticlePair ) pairs;
 	b2Array( b2ParticleTriad ) triads;
+
+	// Gum bonds (pairs whose distance is the rest length), remapped like the pairs. Separate from the
+	// pairs so spring and barrier pairs keep LiquidFun semantics and the gum stages only see gum.
+	b2Array( b2ParticlePair ) gumBonds;
 
 	// Forces from the barrier, applied in the next iteration
 	b2Array( b2ParticlePendingForce ) pendingForces;
@@ -570,8 +584,12 @@ typedef struct b2ParticleConnectionFilter
 
 void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, const int* indices, int count,
 								  b2Array( b2ParticleContact ) * contacts );
+void b2FindParticleContactsInSetRange( b2World* world, b2ParticleSystem* system, const int* indices, int count,
+									   float range, b2Array( b2ParticleContact ) * contacts );
 void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter,
 							 int joinGroupB, const b2ParticleContact* contacts, int contactCount );
+bool b2ShouldConnectParticles( const b2ParticleSystem* system, b2ParticleConnectionFilter filter, int a, int b,
+							   int joinGroupB );
 void b2RemapParticlesAfterSort( b2ParticleSystem* system, const int* permutation );
 void b2RemapParticlesAfterCompaction( b2ParticleSystem* system, const int* newIndices, int oldCount );
 void b2ParticleReactiveStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
@@ -584,6 +602,17 @@ void b2ParticleSpringStage( b2ParticleSystem* system, b2ParticleStepContext* con
 							int workerIndex );
 void b2ParticleBarrierStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
 							 int workerIndex );
+
+// particle_gum.c
+float b2GetGumBondRange( const b2ParticleSystem* system );
+void b2CreateGumBonds( b2World* world, b2ParticleSystem* system, const b2ParticleConnectionFilter* filter,
+					   int joinGroupB, const b2ParticleContact* contacts, int contactCount );
+void b2ParticleGumBondStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+							 int workerIndex );
+void b2ParticleGumStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart, int stripEnd,
+						 int workerIndex );
+void b2ParticleAdhesionBodyStage( b2ParticleSystem* system, b2ParticleStepContext* context, int stripStart,
+								  int stripEnd, int workerIndex );
 
 // particle_query.c
 typedef bool b2ParticleCellFcn( int index, void* context );

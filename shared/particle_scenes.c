@@ -9,8 +9,9 @@
 #include <math.h>
 
 static const char* s_sceneNames[e_particleSceneCount] = {
-	"Dam Break",	"Faucet",  "Soup",		   "Viscous",	  "Powder",			 "Surface Tension",
-	"Wave Machine", "Barrier", "Color Mixing", "Pointillism", "Static Pressure", "Reactive",
+	"Dam Break",	   "Faucet",	   "Soup",	  "Viscous",	  "Powder",
+	"Surface Tension", "Wave Machine", "Barrier", "Color Mixing", "Pointillism",
+	"Static Pressure", "Reactive",	   "Gum",
 };
 
 const char* GetParticleSceneName( ParticleSceneType type )
@@ -398,6 +399,64 @@ static void UpdateReactive( ParticleScene* scene )
 	}
 }
 
+// Not LiquidFun: gum and mud. A gum blob hangs under a ledge, a kinematic foot stamps into a gum puddle
+// and pulls strings out of it, a dynamic box lands on gum and mud sticks to the right wall.
+static void CreateGum( ParticleScene* scene )
+{
+	b2BodyId groundId = CreateContainer( scene->worldId, 3.0f, 4.0f );
+	b2ShapeDef shapeDef = b2DefaultShapeDef();
+	b2Polygon ledge = b2MakeOffsetBox( 0.7f, 0.1f, (b2Vec2){ -2.0f, 3.1f }, b2Rot_identity );
+	b2CreatePolygonShape( groundId, &shapeDef, &ledge );
+
+	// The foot
+	b2BodyDef bodyDef = b2DefaultBodyDef();
+	bodyDef.type = b2_kinematicBody;
+	bodyDef.position = (b2Pos){ 0.6f, 1.6f };
+	scene->bodyId = b2CreateBody( scene->worldId, &bodyDef );
+	b2Polygon foot = b2MakeRoundedBox( 0.35f, 0.1f, 0.03f );
+	b2CreatePolygonShape( scene->bodyId, &shapeDef, &foot );
+
+	// A box that lands on gum
+	bodyDef.type = b2_dynamicBody;
+	bodyDef.position = (b2Pos){ -1.2f, 1.2f };
+	b2BodyId boxId = b2CreateBody( scene->worldId, &bodyDef );
+	b2Polygon box = b2MakeBox( 0.2f, 0.2f );
+	shapeDef.density = 2.0f;
+	b2CreatePolygonShape( boxId, &shapeDef, &box );
+
+	b2ParticleSystemId systemId = CreateSystem( scene, 0.04f );
+	uint32_t gum = b2_gumParticle | b2_adhesiveParticle;
+	b2ParticleColor pink = MakeColor( 235, 90, 170 );
+	// Thrown at the ledge
+	b2Polygon blob = b2MakeBox( 0.45f, 0.24f );
+	b2ParticleGroupDef groupDef = b2DefaultParticleGroupDef();
+	groupDef.shape = b2MakeProxy( blob.vertices, blob.count, 0.0f );
+	groupDef.position = (b2Vec2){ -2.0f, 2.5f };
+	groupDef.linearVelocity = (b2Vec2){ 0.0f, 3.0f };
+	groupDef.flags = gum;
+	groupDef.color = pink;
+	b2CreateParticleGroup( systemId, &groupDef );
+	CreateBox( systemId, (b2Vec2){ 0.6f, 0.14f }, 0.6f, 0.14f, gum, 0, pink );
+	CreateBox( systemId, (b2Vec2){ -1.2f, 0.1f }, 0.35f, 0.1f, gum, 0, MakeColor( 200, 60, 140 ) );
+
+	// Mud: adhesive and viscous, no bonds, thrown at the right wall
+	b2Polygon mud = b2MakeBox( 0.25f, 0.4f );
+	groupDef.shape = b2MakeProxy( mud.vertices, mud.count, 0.0f );
+	groupDef.position = (b2Vec2){ 2.3f, 2.6f };
+	groupDef.linearVelocity = (b2Vec2){ 3.0f, 0.0f };
+	groupDef.flags = b2_adhesiveParticle | b2_viscousParticle;
+	groupDef.color = MakeColor( 120, 80, 40 );
+	b2CreateParticleGroup( systemId, &groupDef );
+}
+
+// The foot moves down into the puddle and back up with a period of 4 seconds
+static void UpdateGum( ParticleScene* scene )
+{
+	float omega = 0.5f * B2_PI;
+	float speed = -0.65f * omega * sinf( omega * scene->time );
+	b2Body_SetLinearVelocity( scene->bodyId, (b2Vec2){ 0.0f, speed } );
+}
+
 void CreateParticleScene( ParticleScene* scene, b2WorldId worldId, ParticleSceneType type )
 {
 	*scene = (ParticleScene){ 0 };
@@ -445,6 +504,9 @@ void CreateParticleScene( ParticleScene* scene, b2WorldId worldId, ParticleScene
 		case e_particleReactive:
 			CreateReactive( scene );
 			break;
+		case e_particleGum:
+			CreateGum( scene );
+			break;
 		default:
 			break;
 	}
@@ -465,6 +527,9 @@ void UpdateParticleScene( ParticleScene* scene, float timeStep )
 			{
 				UpdateReactive( scene );
 			}
+			break;
+		case e_particleGum:
+			UpdateGum( scene );
 			break;
 		default:
 			break;

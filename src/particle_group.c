@@ -274,16 +274,39 @@ static void b2ConnectGroupParticles( b2World* world, b2ParticleSystem* system, b
 		setFlags |= system->buffers.flags[indices[k]];
 	}
 
-	if ( setFlags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS ) )
+	if ( setFlags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS | b2_gumParticle ) )
 	{
-		// Only pairs need the contacts
+		// Only pairs and gum bonds need the contacts
 		b2Array( b2ParticleContact ) contacts = { 0 };
-		if ( setFlags & B2_PARTICLE_PAIR_FLAGS )
+		if ( setFlags & B2_PARTICLE_PAIR_FLAGS ||
+			 ( ( setFlags & b2_gumParticle ) && b2GetGumBondRange( system ) <= system->diameter ) )
 		{
 			b2FindParticleContactsInSet( world, system, indices, count, &contacts );
 		}
 
-		b2UpdatePairsAndTriads( world, system, filter, groupB, contacts.data, contacts.count );
+		if ( setFlags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS ) )
+		{
+			b2UpdatePairsAndTriads( world, system, filter, groupB, contacts.data, contacts.count );
+		}
+
+		// Not LiquidFun: gum is pre-bonded to its neighbours like spring pairs. The bond distance can
+		// exceed the contact range (the diagonals of the fill lattice).
+		if ( setFlags & b2_gumParticle )
+		{
+			float range = b2GetGumBondRange( system );
+			if ( range > system->diameter )
+			{
+				b2Array( b2ParticleContact ) gumContacts = { 0 };
+				b2FindParticleContactsInSetRange( world, system, indices, count, range, &gumContacts );
+				b2CreateGumBonds( world, system, &filter, groupB, gumContacts.data, gumContacts.count );
+				b2Array_Destroy( gumContacts );
+			}
+			else
+			{
+				b2CreateGumBonds( world, system, &filter, groupB, contacts.data, contacts.count );
+			}
+		}
+
 		b2Array_Destroy( contacts );
 	}
 
@@ -379,7 +402,7 @@ b2ParticleGroupId b2CreateParticleGroup( b2ParticleSystemId systemId, const b2Pa
 
 	// Create pairs and triads between particles in the group. All particles of the new group have the
 	// definition flags, so without pair or triad flags there is nothing to connect.
-	if ( def->flags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS ) )
+	if ( def->flags & ( B2_PARTICLE_PAIR_FLAGS | B2_PARTICLE_TRIAD_FLAGS | b2_gumParticle ) )
 	{
 		b2ParticleConnectionFilter filter = { b2_particleConnectAll, groupIndex };
 		b2ConnectGroupParticles( world, system, filter, B2_NULL_INDEX );

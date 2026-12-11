@@ -43,6 +43,12 @@ b2ParticleSystemDef b2DefaultParticleSystemDef( void )
 	def.destroyByAge = true;
 	def.maxCount = 0;
 	def.strictContactCheck = false;
+	def.gumStrength = 0.25f;
+	def.gumBreakStretch = 2.5f;
+	def.gumPlasticity = 2.0f;
+	def.gumMaxBonds = 8;
+	def.gumBondDistance = 1.1f;
+	def.adhesionStrength = 200.0f;
 	def.iterationCount = 1;
 	def.filter = b2DefaultFilter();
 	def.internalValue = B2_SECRET_COOKIE;
@@ -165,6 +171,7 @@ static void b2FreeParticleSystemData( b2ParticleSystem* system )
 	b2FreeParticleQueryIndex( system );
 	b2Array_Destroy( system->pairs );
 	b2Array_Destroy( system->triads );
+	b2Array_Destroy( system->gumBonds );
 	b2Array_Destroy( system->pendingForces );
 	b2Array_Destroy( system->handleIndices );
 	b2Array_Destroy( system->remap );
@@ -436,6 +443,10 @@ b2ParticleSystemId b2CreateParticleSystem( b2WorldId worldId, const b2ParticleSy
 	B2_CHECK_INPUT_RETURN( b2IsValidFloat( def->gravityScale ), b2_nullParticleSystemId );
 	B2_CHECK_INPUT_RETURN( def->maxCount >= 0, b2_nullParticleSystemId );
 	B2_CHECK_INPUT_RETURN( def->lifetimeGranularity > 0.0f, b2_nullParticleSystemId );
+	B2_CHECK_INPUT_RETURN( b2IsValidFloat( def->gumStrength ) && b2IsValidFloat( def->gumBreakStretch ) &&
+							   b2IsValidFloat( def->gumPlasticity ) && b2IsValidFloat( def->gumBondDistance ) &&
+							   b2IsValidFloat( def->adhesionStrength ),
+						   b2_nullParticleSystemId );
 
 	b2World* world = b2GetWorldFromId( worldId );
 	B2_ASSERT( world->locked == false );
@@ -464,6 +475,7 @@ b2ParticleSystemId b2CreateParticleSystem( b2WorldId worldId, const b2ParticleSy
 	system->def = *def;
 	system->def.iterationCount = b2MaxInt( 1, def->iterationCount );
 	system->def.staticPressureIterations = b2MaxInt( 0, def->staticPressureIterations );
+	system->def.gumMaxBonds = b2ClampInt( def->gumMaxBonds, 1, B2_PARTICLE_GUM_MAX_BONDS );
 	system->userData = def->userData;
 	system->handlePool = b2CreateIdPool();
 	system->queryStamp = -1;
@@ -1387,8 +1399,30 @@ B2_PARTICLE_FLOAT_PROPERTY( EjectionStrength, ejectionStrength )
 B2_PARTICLE_FLOAT_PROPERTY( StaticPressureStrength, staticPressureStrength )
 B2_PARTICLE_FLOAT_PROPERTY( StaticPressureRelaxation, staticPressureRelaxation )
 B2_PARTICLE_FLOAT_PROPERTY( ColorMixingStrength, colorMixingStrength )
+B2_PARTICLE_FLOAT_PROPERTY( GumStrength, gumStrength )
+B2_PARTICLE_FLOAT_PROPERTY( GumBreakStretch, gumBreakStretch )
+B2_PARTICLE_FLOAT_PROPERTY( GumPlasticity, gumPlasticity )
+B2_PARTICLE_FLOAT_PROPERTY( GumBondDistance, gumBondDistance )
+B2_PARTICLE_FLOAT_PROPERTY( AdhesionStrength, adhesionStrength )
 
 #undef B2_PARTICLE_FLOAT_PROPERTY
+
+void b2ParticleSystem_SetGumMaxBonds( b2ParticleSystemId systemId, int count )
+{
+	b2World* world = NULL;
+	b2ParticleSystem* system = b2GetUnlockedParticleSystem( systemId, &world );
+	if ( system == NULL )
+	{
+		return;
+	}
+	system->def.gumMaxBonds = b2ClampInt( count, 1, B2_PARTICLE_GUM_MAX_BONDS );
+}
+
+int b2ParticleSystem_GetGumMaxBonds( b2ParticleSystemId systemId )
+{
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	return system->def.gumMaxBonds;
+}
 
 void b2ParticleSystem_SetStaticPressureIterations( b2ParticleSystemId systemId, int iterations )
 {
@@ -1821,6 +1855,18 @@ int b2ParticleSystem_GetTriadCount( b2ParticleSystemId systemId )
 {
 	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
 	return system->triads.count;
+}
+
+const b2ParticlePair* b2ParticleSystem_GetGumBonds( b2ParticleSystemId systemId )
+{
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	return system->gumBonds.data;
+}
+
+int b2ParticleSystem_GetGumBondCount( b2ParticleSystemId systemId )
+{
+	b2ParticleSystem* system = b2GetParticleSystemFromId( systemId );
+	return system->gumBonds.count;
 }
 
 int b2ParticleSystem_GetParticleGroupCount( b2ParticleSystemId systemId )

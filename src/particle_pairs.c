@@ -467,7 +467,8 @@ static int b2CompareContacts( const void* a, const void* b )
 	return contactA->indexB < contactB->indexB ? -1 : ( contactA->indexB > contactB->indexB ? 1 : 0 );
 }
 
-static void b2AddSetContact( const b2ParticleSystem* system, int a, int b, b2Array( b2ParticleContact ) * contacts )
+static void b2AddSetContact( const b2ParticleSystem* system, int a, int b, float range,
+							 b2Array( b2ParticleContact ) * contacts )
 {
 	if ( a > b )
 	{
@@ -485,13 +486,14 @@ static void b2AddSetContact( const b2ParticleSystem* system, int a, int b, b2Arr
 		return;
 	}
 
-	// The same arithmetic as b2ParticleContactRun
+	// The same arithmetic as b2ParticleContactRun. A range beyond the diameter (gum bonds) gives
+	// negative weights.
 	float diameter = system->diameter;
-	float squaredDiameter = diameter * diameter;
+	float squaredRange = range * range;
 	float inverseDiameter = 1.0f / diameter;
 	b2Vec2 d = b2Sub( system->buffers.positions[b], system->buffers.positions[a] );
 	float distanceSquared = d.x * d.x + d.y * d.y;
-	if ( distanceSquared >= squaredDiameter )
+	if ( distanceSquared >= squaredRange )
 	{
 		return;
 	}
@@ -515,9 +517,10 @@ static void b2AddSetContact( const b2ParticleSystem* system, int a, int b, b2Arr
 
 // Find the contacts among a set of particles outside the step, for group creation, join and split.
 // The contacts have indexA < indexB and are sorted by (indexA, indexB). Contacts with zombies are
-// skipped as LiquidFun UpdateContacts( true ).
-void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, const int* indices, int count,
-								  b2Array( b2ParticleContact ) * contacts )
+// skipped as LiquidFun UpdateContacts( true ). Pairs closer than range are found, the diameter for
+// contacts.
+void b2FindParticleContactsInSetRange( b2World* world, b2ParticleSystem* system, const int* indices, int count,
+									   float range, b2Array( b2ParticleContact ) * contacts )
 {
 	b2Array_Clear( *contacts );
 	if ( count < 2 )
@@ -526,7 +529,7 @@ void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, cons
 	}
 
 	const b2Vec2* positions = system->buffers.positions;
-	double inverseCellSize = 1.0 / (double)system->diameter;
+	double inverseCellSize = 1.0 / (double)range;
 
 	double lowerX = DBL_MAX, lowerY = DBL_MAX;
 	for ( int k = 0; k < count; ++k )
@@ -559,7 +562,7 @@ void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, cons
 		// The rest of this cell and the next cell in this row
 		for ( int j = i + 1; j < count && items[j].key <= key + 1; ++j )
 		{
-			b2AddSetContact( system, items[i].index, items[j].index, contacts );
+			b2AddSetContact( system, items[i].index, items[j].index, range, contacts );
 		}
 
 		// Cells x - 1 .. x + 1 of the next row
@@ -572,13 +575,19 @@ void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, cons
 
 		for ( int j = next; j < count && items[j].key <= upperKey; ++j )
 		{
-			b2AddSetContact( system, items[i].index, items[j].index, contacts );
+			b2AddSetContact( system, items[i].index, items[j].index, range, contacts );
 		}
 	}
 
 	b2StackFree( &world->stack, items );
 
 	qsort( contacts->data, contacts->count, sizeof( b2ParticleContact ), b2CompareContacts );
+}
+
+void b2FindParticleContactsInSet( b2World* world, b2ParticleSystem* system, const int* indices, int count,
+								  b2Array( b2ParticleContact ) * contacts )
+{
+	b2FindParticleContactsInSetRange( world, system, indices, count, system->diameter, contacts );
 }
 
 // Remove consecutive duplicates, keeping the first, as LiquidFun b2GrowableBuffer::Unique
@@ -806,6 +815,15 @@ static void b2UpdatePairsAndTriadsInternal( b2World* world, b2ParticleSystem* sy
 	}
 }
 
+// True if a contact between a and b may be connected under the filter, as the set and pair conditions
+// of LiquidFun UpdatePairsAndTriads. Used for gum bonds made at group creation and join.
+bool b2ShouldConnectParticles( const b2ParticleSystem* system, b2ParticleConnectionFilter filter, int a, int b,
+							   int joinGroupB )
+{
+	return b2IsInConnectionSet( system, filter, a, joinGroupB ) &&
+		   b2IsInConnectionSet( system, filter, b, joinGroupB ) && b2ShouldCreatePair( system, filter, a, b );
+}
+
 void b2UpdatePairsAndTriads( b2World* world, b2ParticleSystem* system, b2ParticleConnectionFilter filter,
 							 int joinGroupB, const b2ParticleContact* contacts, int contactCount )
 {
@@ -833,7 +851,7 @@ void b2RemapParticlesAfterSort( b2ParticleSystem* system, const int* permutation
 	}
 
 	bool needsInverse = system->pairs.count > 0 || system->triads.count > 0 || system->pendingForces.count > 0 ||
-						system->indexByExpirationTime != NULL;
+						system->indexByExpirationTime != NULL || system->gumBonds.count > 0;
 	if ( needsInverse == false )
 	{
 		return;
@@ -852,6 +870,14 @@ void b2RemapParticlesAfterSort( b2ParticleSystem* system, const int* permutation
 		pair->indexA = inverse[pair->indexA];
 		pair->indexB = inverse[pair->indexB];
 		b2NormalizePair( pair );
+	}
+
+	for ( int k = 0; k < system->gumBonds.count; ++k )
+	{
+		b2ParticlePair* bond = system->gumBonds.data + k;
+		bond->indexA = inverse[bond->indexA];
+		bond->indexB = inverse[bond->indexB];
+		b2NormalizePair( bond );
 	}
 
 	for ( int k = 0; k < system->triads.count; ++k )
@@ -913,6 +939,22 @@ void b2RemapParticlesAfterCompaction( b2ParticleSystem* system, const int* newIn
 			system->pairs.data[write++] = pair;
 		}
 		system->pairs.count = write;
+	}
+
+	{
+		int write = 0;
+		for ( int k = 0; k < system->gumBonds.count; ++k )
+		{
+			b2ParticlePair bond = system->gumBonds.data[k];
+			bond.indexA = newIndices[bond.indexA];
+			bond.indexB = newIndices[bond.indexB];
+			if ( bond.indexA < 0 || bond.indexB < 0 )
+			{
+				continue;
+			}
+			system->gumBonds.data[write++] = bond;
+		}
+		system->gumBonds.count = write;
 	}
 
 	{
