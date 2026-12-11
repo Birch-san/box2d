@@ -230,8 +230,16 @@ B2_API void b2World_EnableSSE2Fallback( b2WorldId worldId, bool flag );
 /// Get the number of awake bodies.
 B2_API int b2World_GetAwakeBodyCount( b2WorldId worldId );
 
-/// Get the current world performance profile
+/// Get the current world performance profile. All zero while profiling is disabled.
 B2_API b2Profile b2World_GetProfile( b2WorldId worldId );
+
+/// Enable/disable the profile timers (enabled by default). Disabling them skips the clock reads of the step
+/// (dozens per step, a call into JavaScript each under Emscripten) and leaves b2World_GetProfile zero.
+/// Profiling has no effect on the simulation, so this is not recorded and not part of snapshots.
+B2_API void b2World_EnableProfiling( b2WorldId worldId, bool flag );
+
+/// Is profiling enabled?
+B2_API bool b2World_IsProfilingEnabled( b2WorldId worldId );
 
 /// Get world counters and sizes
 B2_API b2Counters b2World_GetCounters( b2WorldId worldId );
@@ -921,6 +929,14 @@ B2_API void b2Shape_ApplyWind( b2ShapeId shapeId, b2Vec2 wind, float drag, float
 /// @param wake should this wake the body
 B2_API void b2Shape_ApplyBuoyancy( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
 								   b2Vec2 waterVelocity, float linearDrag, float angularDrag, bool wake );
+
+/// Apply a buoyancy force like b2Shape_ApplyBuoyancy, but with an explicit gravity vector instead of the world
+/// gravity. Use this for custom gravity fields (for example planets in a world with zero gravity): the buoyant
+/// force is the weight of the displaced water under this gravity, pointing against it.
+/// @param gravity the local gravity acceleration at the shape, in meters per second squared
+B2_API void b2Shape_ApplyBuoyancyWithGravity( b2ShapeId shapeId, b2Vec2 waterNormal, b2Pos waterPosition, float density,
+											  b2Vec2 waterVelocity, float linearDrag, float angularDrag, b2Vec2 gravity,
+											  bool wake );
 
 /** @} */
 

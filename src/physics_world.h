@@ -217,8 +217,26 @@ typedef struct b2World
 	bool locked;
 	bool enableWarmStarting;
 	bool enableContinuous;
+	bool enableProfiling;
 	bool inUse;
 } b2World;
+
+// Profile timers. Reading the clock can be costly (under Emscripten every read is a call into JavaScript
+// that allocates), so b2World_EnableProfiling( worldId, false ) skips the reads and leaves b2Profile zero.
+static inline uint64_t b2GetProfileTicks( const b2World* world )
+{
+	return world->enableProfiling ? b2GetTicks() : 0;
+}
+
+static inline float b2GetProfileMilliseconds( const b2World* world, uint64_t ticks )
+{
+	return world->enableProfiling ? b2GetMilliseconds( ticks ) : 0.0f;
+}
+
+static inline float b2GetProfileMillisecondsAndReset( const b2World* world, uint64_t* ticks )
+{
+	return world->enableProfiling ? b2GetMillisecondsAndReset( ticks ) : 0.0f;
+}
 
 b2World* b2GetWorldFromId( b2WorldId id );
 b2World* b2GetWorld( int index );
